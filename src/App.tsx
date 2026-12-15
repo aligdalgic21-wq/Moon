@@ -71,6 +71,7 @@ import { importDocumentFileToMoonDoc } from "./utils/docImport";
 import { importPresentationFileToMoonSlide } from "./utils/slideImport";
 import { importSpreadsheetFileToMoonSheet } from "./utils/sheetImport";
 import { MoonLogo } from "./components/MoonLogo";
+import { GithubIcon } from "./components/GithubIcon";
 import { LibraryView } from "./components/LibraryView";
 import { SuiteHubView } from "./components/SuiteHubView";
 import { MoonDocEditor } from "./components/MoonDocEditor";
@@ -79,6 +80,7 @@ import { MoonSheetEditor } from "./components/MoonSheetEditor";
 import { SettingsView } from "./components/SettingsView";
 import { LegalPagesView } from "./components/LegalPagesView";
 import {
+  LEGAL_OPERATOR,
   LEGAL_PATHS,
   parseLegalPageFromPath,
   type LegalPageId,
@@ -1009,6 +1011,17 @@ export function App() {
           >
             <Keyboard className="h-3.5 w-3.5" />
           </button>
+
+          <a
+            href={LEGAL_OPERATOR.githubUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`GitHub (${LEGAL_OPERATOR.githubRepo})`}
+            aria-label="GitHub Repository"
+            className="hidden rounded-full border border-[#E2E6EE] bg-white p-1.5 text-[#64748B] transition hover:border-[#2563EB] hover:text-[#0F172A] sm:inline-flex"
+          >
+            <GithubIcon className="h-3.5 w-3.5" />
+          </a>
 
           <LanguageSwitcher />
 

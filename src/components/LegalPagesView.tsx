@@ -10,6 +10,7 @@ import {
 import { LEGAL_OPERATOR, type LegalPageId } from "../config/legal";
 import { MOON_FONTS } from "../utils/fonts";
 import { useI18n } from "../i18n";
+import { GithubIcon } from "./GithubIcon";
 
 interface LegalPagesViewProps {
   page: LegalPageId;
@@ -141,20 +142,43 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 </h1>
                 <p className="mt-1 text-xs text-[#64748B]">
                   Last updated: {LEGAL_OPERATOR.lastUpdated} · Applies to{" "}
-                  {LEGAL_OPERATOR.websiteName}
+                  {LEGAL_OPERATOR.websiteName} (
+                  <a
+                    href={LEGAL_OPERATOR.websiteUrl}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.domain}
+                  </a>
+                  )
                 </p>
               </header>
 
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-[#0F172A]">1. Overview &amp; Controller</h2>
                 <p>
-                  {LEGAL_OPERATOR.websiteName} is designed as a local-first digital workspace for
-                  PDF notes, documents, presentations, and spreadsheets. We do not require user
-                  accounts, we do not serve advertisements, and we do not sell personal data.
+                  {LEGAL_OPERATOR.websiteName} (accessible at{" "}
+                  <a
+                    href={LEGAL_OPERATOR.websiteUrl}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.websiteUrl}
+                  </a>
+                  ) is designed as a local-first digital workspace for PDF notes, documents,
+                  presentations, and spreadsheets. We do not require user accounts, we do not set
+                  tracking cookies, we do not serve advertisements, and we do not sell personal data.
                 </p>
                 <div className="rounded-2xl border border-[#E5E9F0] bg-[#F8FAFC] p-4 text-xs leading-6 text-[#334155]">
                   <div className="font-bold text-[#0F172A]">Responsible Party / Data Controller</div>
                   <div>{LEGAL_OPERATOR.operatorName}</div>
+                  <div>
+                    Website:{" "}
+                    <a
+                      href={LEGAL_OPERATOR.websiteUrl}
+                      className="font-semibold text-[#2563EB] hover:underline"
+                    >
+                      {LEGAL_OPERATOR.websiteUrl}
+                    </a>
+                  </div>
                   <div>
                     Email:{" "}
                     <a
@@ -162,6 +186,18 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                       className="font-semibold text-[#2563EB] hover:underline"
                     >
                       {LEGAL_OPERATOR.contactEmail}
+                    </a>
+                  </div>
+                  <div>
+                    Source Code (GitHub):{" "}
+                    <a
+                      href={LEGAL_OPERATOR.githubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline"
+                    >
+                      {LEGAL_OPERATOR.githubUrl}
+                      <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
                 </div>
@@ -172,35 +208,69 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   2. Local Browser Storage (Your Files Stay on Your Device)
                 </h2>
                 <p>
-                  All files you create or import—including PDFs, handwritten strokes, annotations,
-                  page thumbnails, folders, documents, presentations, spreadsheets, scratchpad
-                  notes, and workspace preferences—are processed and stored{" "}
+                  All files you create, import, or export—including PDFs, handwritten strokes,
+                  annotations, page thumbnails, folders, documents, presentations, spreadsheets,
+                  scratchpad notes, and workspace preferences—are processed and stored{" "}
                   <strong>exclusively inside your web browser</strong> using{" "}
-                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">localStorage</code>{" "}
-                  and{" "}
-                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">IndexedDB</code>. Your
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">localStorage</code>,{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">IndexedDB</code>, and
+                  your browser&apos;s{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">Cache Storage</code>{" "}
+                  (including a local PDF binary mirror for offline and Safari resilience). Your
                   documents are never uploaded to or read by our servers.
                 </p>
                 <p>
-                  To enable offline access, the app also registers a local Service Worker that
-                  caches static application files (HTML, JavaScript, CSS, and icons) in your
-                  browser&apos;s Cache Storage. You can export your data or delete all stored data
-                  at any time inside <strong>Settings → Storage &amp; Backup</strong> or through
-                  your browser&apos;s site data settings.
+                  To enable reliable offline access, the app registers a local Service Worker that
+                  caches static application files (HTML, JavaScript, CSS, icons, and local PDF.js
+                  rendering assets) in Cache Storage and requests persistent browser storage (
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    navigator.storage.persist()
+                  </code>
+                  ) so the browser is less likely to evict your notes automatically. Because
+                  browser storage is strictly isolated per origin (
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    {LEGAL_OPERATOR.websiteUrl}
+                  </code>
+                  ), files created under an earlier host URL stay in that origin&apos;s storage and
+                  can be moved anytime via{" "}
+                  <strong>Settings → Storage &amp; Backup</strong>. You can export or permanently
+                  delete all locally stored data at any time in Settings or your browser&apos;s
+                  site data controls.
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-[#0F172A]">
-                  3. Hosting &amp; Content Delivery (Cloudflare)
+                  3. Hosting, Custom Domain &amp; Content Delivery (Cloudflare)
                 </h2>
                 <p>
-                  This website is hosted and delivered through{" "}
+                  This website (
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    {LEGAL_OPERATOR.domain}
+                  </code>
+                  ) is hosted and delivered over HTTPS/TLS via{" "}
+                  <strong>Cloudflare Workers &amp; Static Assets</strong>, operated by{" "}
                   <strong>Cloudflare, Inc.</strong> (101 Townsend St, San Francisco, CA 94107,
-                  USA). When you access the website, Cloudflare processes standard technical
-                  connection data (such as IP address, requested URL, timestamp, HTTP status, and
-                  browser user agent) to deliver static assets reliably and protect the service
-                  against abuse and DDoS attacks (legitimate interest, Art. 6(1)(f) GDPR).
+                  USA), which also provides DNS resolution and DDoS/abuse mitigation. When you
+                  access the site, Cloudflare processes standard technical connection data (such as
+                  IP address, requested URL, timestamp, HTTP status, referrer, and browser user
+                  agent) to deliver assets reliably and protect the service against abuse
+                  (legitimate interest, Art. 6(1)(f) GDPR). Minimal operational health-check
+                  diagnostics (edge region code and timestamp on{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">/api/health</code>) do
+                  not include user files or personal identifiers. Data transfers to the USA are
+                  safeguarded under the EU–US Data Privacy Framework and Standard Contractual
+                  Clauses. See{" "}
+                  <a
+                    href="https://www.cloudflare.com/privacypolicy/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline"
+                  >
+                    Cloudflare&apos;s Privacy Policy
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  .
                 </p>
               </section>
 
@@ -209,10 +279,18 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   4. Privacy-First Analytics (Cloudflare Web Analytics)
                 </h2>
                 <p>
-                  We use <strong>Cloudflare Web Analytics</strong> to understand aggregate page
-                  views and site performance. Cloudflare Web Analytics is{" "}
-                  <strong>cookie-free</strong> and does not use client-side state (such as cookies
-                  or localStorage) to track individuals across sites or build personal profiles.
+                  We use <strong>Cloudflare Web Analytics</strong> (loaded from{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    static.cloudflareinsights.com
+                  </code>
+                  ) on{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    {LEGAL_OPERATOR.domain}
+                  </code>{" "}
+                  to understand aggregate page views and site performance (Core Web Vitals).
+                  Cloudflare Web Analytics is <strong>cookie-free</strong> and does not use
+                  client-side state (such as cookies or localStorage) to track individuals across
+                  sites or build personal profiles (legitimate interest, Art. 6(1)(f) GDPR).
                   Because no tracking cookies are set, no cookie consent banner is required for
                   analytics.
                 </p>
@@ -234,11 +312,13 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   </code>
                   ), operated by Google LLC / Google Ireland Limited. When your browser requests
                   these font files while online, standard technical request data (including your IP
-                  address) is transmitted to Google&apos;s servers. More information is available in{" "}
+                  address) is transmitted to Google&apos;s servers; once fetched, the local Service
+                  Worker caches font files in your browser to reduce repeat requests and enable
+                  offline rendering. More information is available in{" "}
                   <a
                     href="https://policies.google.com/privacy"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline"
                   >
                     Google&apos;s Privacy Policy
@@ -250,16 +330,50 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
 
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-[#0F172A]">
-                  6. Your Privacy Rights (GDPR / Applicable Laws)
+                  6. Email Inquiries &amp; External Links (GitHub)
+                </h2>
+                <p>
+                  If you contact us by email at{" "}
+                  <a
+                    href={`mailto:${LEGAL_OPERATOR.contactEmail}`}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.contactEmail}
+                  </a>
+                  , we process your email address and message solely to respond to your inquiry
+                  (Art. 6(1)(b) / Art. 6(1)(f) GDPR) and delete the correspondence once it is no
+                  longer required, unless statutory retention obligations apply.
+                </p>
+                <p>
+                  This website contains optional outbound links to external websites, including our
+                  public source code repository on{" "}
+                  <a
+                    href={LEGAL_OPERATOR.githubUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline"
+                  >
+                    GitHub ({LEGAL_OPERATOR.githubRepo})
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{" "}
+                  (operated by GitHub, Inc.) and third-party license pages. No data is transmitted
+                  to GitHub unless you actively click an external link, after which the external
+                  provider&apos;s privacy policy applies.
+                </p>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base font-bold text-[#0F172A]">
+                  7. Your Privacy Rights (GDPR / Applicable Laws)
                 </h2>
                 <p>
                   Depending on your location (including the European Economic Area, UK, and
                   Switzerland), you have the right to request information about personal data
-                  processed about you, request correction or deletion, restrict or object to
-                  processing, and lodge a complaint with your local data protection supervisory
-                  authority. Because we do not maintain user accounts or server-side document
-                  databases, you can erase all locally saved workspace content directly in your
-                  browser at any time, or contact us at{" "}
+                  processed about you, request correction or deletion, request data portability,
+                  restrict or object to processing, and lodge a complaint with your local data
+                  protection supervisory authority. Because we do not maintain user accounts or
+                  server-side document databases, you can erase all locally saved workspace content
+                  directly in your browser at any time, or contact us at{" "}
                   <a
                     href={`mailto:${LEGAL_OPERATOR.contactEmail}`}
                     className="font-semibold text-[#2563EB] hover:underline"
@@ -284,16 +398,29 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 </h1>
                 <p className="mt-1 text-xs text-[#64748B]">
                   Last updated: {LEGAL_OPERATOR.lastUpdated} · Applies to{" "}
-                  {LEGAL_OPERATOR.websiteName}
+                  {LEGAL_OPERATOR.websiteName} (
+                  <a
+                    href={LEGAL_OPERATOR.websiteUrl}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.domain}
+                  </a>
+                  )
                 </p>
               </header>
 
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-[#0F172A]">1. Scope &amp; Acceptance</h2>
                 <p>
-                  By accessing or using {LEGAL_OPERATOR.websiteName}, you agree to these Terms of
-                  Use. The application is provided free of charge for personal, educational, and
-                  general productivity purposes.
+                  By accessing or using {LEGAL_OPERATOR.websiteName} at{" "}
+                  <a
+                    href={LEGAL_OPERATOR.websiteUrl}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.domain}
+                  </a>
+                  , you agree to these Terms of Use. The application is provided free of charge for
+                  personal, educational, and general productivity purposes.
                 </p>
               </section>
 
@@ -303,11 +430,16 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 </h2>
                 <p>
                   All notes, PDFs, documents, slides, and spreadsheets are saved locally in your
-                  browser&apos;s storage rather than on a remote cloud server. Clearing browser
-                  cache/site data, using Private/Incognito browsing, uninstalling the browser, or
-                  losing device access may permanently delete locally stored files. You are solely
-                  responsible for exporting and backing up important documents regularly (for
-                  example, via PDF export or <strong>Settings → Export Backup JSON</strong>).
+                  browser&apos;s storage for{" "}
+                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 text-xs">
+                    {LEGAL_OPERATOR.domain}
+                  </code>{" "}
+                  rather than on a remote cloud server. Clearing browser cache/site data, using
+                  Private/Incognito browsing, uninstalling the browser, or losing device access may
+                  permanently delete locally stored files. You are solely responsible for exporting
+                  and backing up important documents regularly (for example, via PDF export or{" "}
+                  <strong>Settings → Storage &amp; Backup → Export Workspace Backup (.json)</strong>
+                  ).
                 </p>
               </section>
 
@@ -324,11 +456,23 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               </section>
 
               <section className="space-y-2">
-                <h2 className="text-base font-bold text-[#0F172A]">4. Intellectual Property</h2>
+                <h2 className="text-base font-bold text-[#0F172A]">
+                  4. Intellectual Property &amp; Source Code
+                </h2>
                 <p>
                   The {LEGAL_OPERATOR.websiteName} interface, branding, and custom source code
-                  belong to the operator. Third-party open-source libraries and fonts remain the
-                  property of their respective authors under their open-source licenses (see the{" "}
+                  belong to the operator. The project repository is published on{" "}
+                  <a
+                    href={LEGAL_OPERATOR.githubUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline"
+                  >
+                    GitHub ({LEGAL_OPERATOR.githubRepo})
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  . Third-party open-source libraries and fonts remain the property of their
+                  respective authors under their open-source licenses (see the{" "}
                   <button
                     type="button"
                     onClick={() => onSelectPage("licenses")}
@@ -397,11 +541,20 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   <div className="text-xs text-[#64748B]">
                     Independent non-commercial web project
                   </div>
+                  <div className="pt-1 text-xs">
+                    <span className="font-semibold text-[#0F172A]">Website:</span>{" "}
+                    <a
+                      href={LEGAL_OPERATOR.websiteUrl}
+                      className="font-semibold text-[#2563EB] hover:underline"
+                    >
+                      {LEGAL_OPERATOR.websiteUrl}
+                    </a>
+                  </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#E5E9F0] bg-[#F8FAFC] p-4 space-y-1">
+                <div className="rounded-2xl border border-[#E5E9F0] bg-[#F8FAFC] p-4 space-y-1.5">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                    Contact
+                    Contact &amp; Source Code
                   </h2>
                   <div>
                     <span className="font-semibold text-[#0F172A]">Email:</span>{" "}
@@ -410,6 +563,18 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                       className="font-semibold text-[#2563EB] hover:underline"
                     >
                       {LEGAL_OPERATOR.contactEmail}
+                    </a>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-[#0F172A]">GitHub:</span>{" "}
+                    <a
+                      href={LEGAL_OPERATOR.githubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline"
+                    >
+                      {LEGAL_OPERATOR.githubRepo}
+                      <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
                 </div>
@@ -427,7 +592,14 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               <section className="space-y-2">
                 <h2 className="text-base font-bold text-[#0F172A]">Technical Hosting</h2>
                 <p>
-                  Hosted via Cloudflare Workers &amp; Assets — Cloudflare, Inc., 101 Townsend St,
+                  Hosted on{" "}
+                  <a
+                    href={LEGAL_OPERATOR.websiteUrl}
+                    className="font-semibold text-[#2563EB] hover:underline"
+                  >
+                    {LEGAL_OPERATOR.domain}
+                  </a>{" "}
+                  via Cloudflare Workers &amp; Static Assets — Cloudflare, Inc., 101 Townsend St,
                   San Francisco, CA 94107, USA.
                 </p>
               </section>
@@ -471,6 +643,34 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   openly licensed typefaces.
                 </p>
               </header>
+
+              <section className="space-y-3">
+                <h2 className="text-base font-bold text-[#0F172A]">Project Source Code</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E9F0] bg-[#F8FAFC] px-4 py-3.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] text-white">
+                      <GithubIcon className="h-4.5 w-4.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#0F172A]">
+                        {LEGAL_OPERATOR.websiteName} on GitHub
+                      </div>
+                      <div className="truncate text-xs text-[#64748B]">
+                        {LEGAL_OPERATOR.githubRepo} · Source code &amp; updates
+                      </div>
+                    </div>
+                  </div>
+                  <a
+                    href={LEGAL_OPERATOR.githubUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCE1EA] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] transition hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                  >
+                    View Repository
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </section>
 
               <section className="space-y-3">
                 <h2 className="text-base font-bold text-[#0F172A]">Core Software Libraries</h2>

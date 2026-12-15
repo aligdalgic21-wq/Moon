@@ -1,6 +1,9 @@
 # Moon — PDF editing and Smart Digital Workspace
 
-**Moon** is a clean, high-contrast web workspace built with React, TypeScript, Tailwind CSS, Vite, `pdf-lib`, and `pdfjs-dist`, ready for both **Netlify** and **Cloudflare Workers**.
+**Moon** is a clean, high-contrast, local-first web workspace built with React, TypeScript, Tailwind CSS, Vite, `pdf-lib`, and `pdfjs-dist`.
+
+- **Website:** [https://moon-digital-workspace.com](https://moon-digital-workspace.com)
+- **Repository:** [https://github.com/aligdalgic21-wq/Moon](https://github.com/aligdalgic21-wq/Moon)
 
 ## Included Tools
 - **MoonPDF**: Multi-page PDF viewer & editor with text annotations (6–100px custom font sizes), highlights, permanent redactions, freehand drawing/signatures, stamps, review notes, diagonal watermarks, page rotation/reordering/duplication/deletion, PDF merge, page split/extract, Images-to-PDF conversion, full-text search, and flattened PDF export.
@@ -9,28 +12,7 @@
 - **MoonSheet**: Multi-tab spreadsheet workbook with formula evaluation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `MEDIAN`, `IF`, `SUMIF`, `COUNTIF`, `ROUND`, `ABS`, `CONCAT`, `TODAY`, arithmetic & comparisons), drag-to-select cell ranges, number formatting, sorting, interactive Charts & Graphics Studio (Column, Bar, Line, Area, Pie, Donut, and Scatter charts with draggable/resizable sheet cards, multi-series selection, editorial color palettes, and PNG/SVG export), themed templates, and CSV import/export.
 - **Productivity Utilities**: Command Palette (`Ctrl+K`), Quick Scratchpad sticky notes (`Ctrl+.`), Pomodoro Focus Timer, Keyboard Shortcuts guide, Settings page, and local auto-saving Workspace Vault.
 
-## Local Development
-```bash
-npm install
-npm run dev
-```
-
-## Deploying to Cloudflare Workers
-- Configured with `cloudflare.config.ts`, `@cloudflare/vite-plugin`, Workers Static Assets (`single-page-application` fallback), `/api/health` Worker route (`worker/index.ts`), and full Workers Observability (logs & traces).
-- Build and verify locally:
-```bash
-npm run cf:build
-npx cf deploy --dry-run
-```
-- Deploy live:
-```bash
-npx cf auth login
-npm run cf:deploy
-```
-- `.cloudflare/` is listed in `.gitignore` so local build output and state are never committed.
-
-## Deploying to Netlify
-- **Build command:** `npm run build`
-- **Publish directory:** `dist`
-- Configured in `netlify.toml` with SPA routing, security headers, and `esbuild` function bundling.
-- `.netlify/` is listed in `.gitignore` so linking local state is never committed.
+## Privacy & Offline-First Design
+- All documents, PDFs, annotations, folders, and settings stay **locally inside your browser** (`localStorage`, `IndexedDB`, and offline `Cache Storage`) and are never uploaded to remote servers.
+- Works offline via a built-in Service Worker with portable `.json` workspace backup export/import in **Settings → Storage & Backup**.
+- Legal pages are available at `/privacy`, `/terms`, `/legal`, and `/licenses`.

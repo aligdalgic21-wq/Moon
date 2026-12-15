@@ -5,10 +5,14 @@ export type LegalPageId = "privacy" | "terms" | "legal" | "licenses";
  */
 export const LEGAL_OPERATOR = {
   websiteName: "Moon Workspace",
+  domain: "moon-digital-workspace.com",
+  websiteUrl: "https://moon-digital-workspace.com",
+  githubUrl: "https://github.com/aligdalgic21-wq/Moon",
+  githubRepo: "aligdalgic21-wq/Moon",
   operatorName: "Ali Dalgic",
   responsiblePerson: "Ali Dalgic",
   contactEmail: "ali.g.dalgic.21@gmail.com",
-  lastUpdated: "December 6, 2026",
+  lastUpdated: "December 15, 2026",
 } as const;
 
 export const LEGAL_PATHS: Record<LegalPageId, string> = {

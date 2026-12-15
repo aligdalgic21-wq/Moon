@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Database,
   Download,
+  ExternalLink,
   FileCheck2,
   FileSpreadsheet,
   FileText,
@@ -33,7 +34,8 @@ import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { FontFamilySelect } from "./FontFamilySelect";
 import { FontSizeControl } from "./FontSizeControl";
 import { MoonLogo } from "./MoonLogo";
-import { LEGAL_PATHS, type LegalPageId } from "../config/legal";
+import { GithubIcon } from "./GithubIcon";
+import { LEGAL_OPERATOR, LEGAL_PATHS, type LegalPageId } from "../config/legal";
 import { useI18n } from "../i18n";
 
 interface SettingsViewProps {
@@ -241,14 +243,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="mt-6 rounded-2xl border border-[#EAE2E2] bg-white p-4">
             <div className="flex items-center gap-2.5">
               <MoonLogo size={26} />
-              <div>
+              <div className="min-w-0">
                 <div className="font-display text-xs font-extrabold text-[#1C1917]">Moon</div>
-                <div className="text-[11px] text-[#78716C]">PDF &amp; Smart Workspace</div>
+                <div className="truncate text-[11px] text-[#78716C]">{LEGAL_OPERATOR.domain}</div>
               </div>
             </div>
             <p className="mt-2.5 text-[11px] leading-relaxed text-[#57534E]">
               {t("settings.localPrivacy")}
             </p>
+            <div className="mt-3 border-t border-[#F1EAEA] pt-3">
+              <a
+                href={LEGAL_OPERATOR.githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[#EAE2E2] bg-[#FAF8F8] px-2.5 py-2 text-xs font-semibold text-[#1C1917] transition hover:border-[#B81D24] hover:bg-white hover:text-[#B81D24]"
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <GithubIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">GitHub</span>
+                </span>
+                <ExternalLink className="h-3 w-3 shrink-0 text-[#78716C]" />
+              </a>
+            </div>
             {onOpenLegal && (
               <div className="mt-3.5 border-t border-[#F1EAEA] pt-3 space-y-1">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-[#8C8480]">

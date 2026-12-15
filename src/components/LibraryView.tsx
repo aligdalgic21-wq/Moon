@@ -36,7 +36,7 @@ import type {
 } from "../types/workspace";
 import { PdfTemplatePickerModal } from "./PdfTemplatePickerModal";
 import { SUBJECT_COLORS } from "../services/storage";
-import { LEGAL_PATHS, type LegalPageId } from "../config/legal";
+import { LEGAL_OPERATOR, LEGAL_PATHS, type LegalPageId } from "../config/legal";
 import { getCachedPdfCoverThumb, type PdfCoverThumb } from "../services/pdfBlobStore";
 import { ensurePdfCoverThumb } from "../utils/pdfThumbnail";
 import {
@@ -1067,6 +1067,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </a>
                 </React.Fragment>
               ))}
+              <span className="text-[#CBD5E1]">·</span>
+              <a
+                href={LEGAL_OPERATOR.githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="transition hover:text-[#1D4ED8] hover:underline"
+              >
+                GitHub
+              </a>
             </nav>
           )}
         </div>
@@ -1536,6 +1545,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </a>
                 </React.Fragment>
               ))}
+              <span className="text-[#CBD5E1]">·</span>
+              <a
+                href={LEGAL_OPERATOR.githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="transition hover:text-[#1D4ED8] hover:underline"
+              >
+                GitHub
+              </a>
             </footer>
           )}
         </div>
