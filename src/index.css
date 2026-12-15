@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --moon-bg: #faf8f8;
+    --moon-surface: #ffffff;
+    --moon-subtle: #f5f0f0;
+    --moon-border: #e6dede;
+    --moon-border-strong: #d4c8c8;
+    --moon-ink: #1c1917;
+    --moon-ink-secondary: #57534e;
+    --moon-ink-muted: #78716c;
+    --moon-crimson: #b81d24;
+    --moon-crimson-hover: #96161c;
+    --moon-crimson-deep: #7a1217;
+    --moon-blush: #fdf2f2;
+    --moon-blush-strong: #fae3e4;
+    --moon-blush-border: #f3c6c8;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    background-color: #ffffff;
+    padding-top: env(safe-area-inset-top);
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  .moon-doc-canvas,
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--moon-bg);
+    color: var(--moon-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  .font-serif-doc {
+    font-family: "Source Serif 4", Georgia, "Times New Roman", serif;
+  }
+
+  .font-mono-code {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+/* Custom subtle scrollbars in warm stone & white */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d8cece;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b9abab;
+}
+
+/* Document editor rich prose styling */
+.moon-doc-canvas {
+  outline: none;
+  line-height: 1.65;
+  color: #1c1917;
+}
+
+.moon-doc-canvas:empty::before {
+  content: attr(data-placeholder);
+  color: #a8a29e;
+  pointer-events: none;
+}
+
+.moon-doc-canvas h1 {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.7em 0 0.4em;
+  color: var(--doc-accent, #1c1917);
+  letter-spacing: -0.02em;
+}
+
+.moon-doc-canvas h2 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0.9em 0 0.4em;
+  color: var(--doc-accent, #1b365d);
+  border-bottom: 2px solid color-mix(in srgb, var(--doc-accent, #2b579a) 22%, white);
+  padding-bottom: 0.22rem;
+}
+
+.moon-doc-canvas h3 {
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0.75em 0 0.3em;
+  color: #1c1917;
+}
+
+.moon-doc-canvas p {
+  margin: 0.5em 0;
+}
+
+.moon-doc-canvas ul {
+  list-style-type: disc;
+  padding-left: 1.6rem;
+  margin: 0.55em 0;
+}
+
+.moon-doc-canvas ol {
+  list-style-type: decimal;
+  padding-left: 1.6rem;
+  margin: 0.55em 0;
+}
+
+.moon-doc-canvas blockquote {
+  border-left: 3.5px solid var(--doc-accent, #2b579a);
+  background-color: color-mix(in srgb, var(--doc-accent, #2b579a) 7%, white);
+  padding: 0.65rem 1rem;
+  margin: 0.9rem 0;
+  color: #334155;
+  font-style: italic;
+  border-radius: 0 6px 6px 0;
+}
+
+.moon-doc-canvas table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.92rem;
+}
+
+.moon-doc-canvas th,
+.moon-doc-canvas td {
+  border: 1px solid #d8dee6;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.moon-doc-canvas th {
+  background-color: color-mix(in srgb, var(--doc-accent, #2b579a) 11%, white);
+  font-weight: 700;
+  color: var(--doc-accent, #1b365d);
+}
+
+.moon-doc-canvas hr {
+  border: none;
+  border-top: 1px solid #e6dede;
+  margin: 1.25rem 0;
+}
+
+.moon-reduce-motion *,
+.moon-reduce-motion *::before,
+.moon-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

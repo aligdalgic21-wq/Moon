@@ -1,0 +1,1278 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  BookOpen,
+  Command,
+  FileCheck2,
+  FileSpreadsheet,
+  FileText,
+  FolderKanban,
+  Keyboard,
+  LayoutGrid,
+  Presentation,
+  Settings,
+  StickyNote,
+  Timer,
+} from "lucide-react";
+import type {
+  MoonAppId,
+  MoonDocData,
+  MoonPdfData,
+  MoonSheetWorkbookData,
+  MoonSlideDeckData,
+  PdfPaperTemplateId,
+  PdfPaperTone,
+  ScratchpadNote,
+  WorkspaceFile,
+  WorkspaceFileKind,
+  WorkspaceSettings,
+} from "./types/workspace";
+import {
+  DEFAULT_WORKSPACE_SETTINGS,
+  loadScratchpadNotes,
+  loadWorkspaceFiles,
+  loadWorkspaceFolders,
+  loadWorkspaceSettings,
+  saveScratchpadNotes,
+  saveWorkspaceFiles,
+  saveWorkspaceFolders,
+  saveWorkspaceSettings,
+  type WorkspaceFolderState,
+} from "./services/storage";
+import {
+  clearAllPdfBinaries,
+  deletePdfBinary,
+  loadPdfBinary,
+  savePdfBinary,
+} from "./services/pdfBlobStore";
+import { WorkspaceErrorBoundary } from "./components/WorkspaceErrorBoundary";
+import {
+  createBlankDocData,
+  createBlankSheetData,
+  createSlideFromLayout,
+  DOC_TEMPLATES,
+  SHEET_TEMPLATES,
+  SLIDE_TEMPLATES,
+  uid,
+} from "./utils/templates";
+import {
+  base64ToUint8,
+  generateBlankPdf,
+  generateSampleMoonPdf,
+  generateSignOffPdf,
+  uint8ToBase64,
+} from "./utils/samplePdf";
+import {
+  generatePaperTemplatePdf,
+  getPaperTemplateMeta,
+} from "./utils/pdfPaperTemplates";
+import { ensurePdfCoverThumb } from "./utils/pdfThumbnail";
+import { hasValidPdfHeader } from "./utils/pdfjsConfig";
+import { importDocumentFileToMoonDoc } from "./utils/docImport";
+import { importPresentationFileToMoonSlide } from "./utils/slideImport";
+import { importSpreadsheetFileToMoonSheet } from "./utils/sheetImport";
+import { MoonLogo } from "./components/MoonLogo";
+import { LibraryView } from "./components/LibraryView";
+import { SuiteHubView } from "./components/SuiteHubView";
+import { MoonDocEditor } from "./components/MoonDocEditor";
+import { MoonSlideEditor } from "./components/MoonSlideEditor";
+import { MoonSheetEditor } from "./components/MoonSheetEditor";
+import { SettingsView } from "./components/SettingsView";
+import { LegalPagesView } from "./components/LegalPagesView";
+import {
+  LEGAL_PATHS,
+  parseLegalPageFromPath,
+  type LegalPageId,
+} from "./config/legal";
+import {
+  CommandPalette,
+  ScratchpadDrawer,
+  ShortcutsModal,
+} from "./components/QuickUtilities";
+import {
+  WorkspaceManualModal,
+  type ManualToolId,
+} from "./components/WorkspaceManualModal";
+import { LanguageSwitcher } from "./components/LanguageSwitcher";
+import { I18nProvider, translateMessage } from "./i18n";
+
+const MoonPdfEditor = lazy(() =>
+  import("./components/MoonPdfEditor").then((m) => ({ default: m.MoonPdfEditor }))
+);
+
+export function App() {
+  const [legalPage, setLegalPage] = useState<LegalPageId>(
+    () => (typeof window !== "undefined" && parseLegalPageFromPath(window.location.pathname)) || "privacy"
+  );
+  const [activeApp, setActiveApp] = useState<MoonAppId>(() =>
+    typeof window !== "undefined" && parseLegalPageFromPath(window.location.pathname)
+      ? "legal"
+      : "home"
+  );
+  const [settings, setSettings] = useState<WorkspaceSettings>(() => loadWorkspaceSettings());
+  const [files, setFiles] = useState<WorkspaceFile[]>(() => loadWorkspaceFiles());
+  const [folders, setFolders] = useState<WorkspaceFolderState>(() => loadWorkspaceFolders());
+  const [activeFileIdByKind, setActiveFileIdByKind] = useState<
+    Record<WorkspaceFileKind, string | null>
+  >(() => {
+    const initial = loadWorkspaceFiles();
+    return {
+      pdf: initial.find((f) => f.kind === "pdf")?.id ?? null,
+      doc: initial.find((f) => f.kind === "doc")?.id ?? null,
+      slide: initial.find((f) => f.kind === "slide")?.id ?? null,
+      sheet: initial.find((f) => f.kind === "sheet")?.id ?? null,
+    };
+  });
+
+  // Workspace utilities state
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualTool, setManualTool] = useState<ManualToolId>("doc");
+  const openManualFor = useCallback((tool?: ManualToolId) => {
+    if (tool) {
+      setManualTool(tool);
+    }
+    setManualOpen(true);
+  }, []);
+  const [notes, setNotes] = useState<ScratchpadNote[]>(() => loadScratchpadNotes());
+  const [timerMode, setTimerMode] = useState<"focus" | "short" | "long">("focus");
+  const [timerSeconds, setTimerSeconds] = useState(() => loadWorkspaceSettings().focusMinutes * 60);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [pdfTriggerAction, setPdfTriggerAction] = useState<
+    "blank" | "sample" | "signoff" | "upload" | "merge" | "images" | null
+  >(null);
+
+  const timerDurationsSeconds = useMemo(
+    () => ({
+      focus: settings.focusMinutes * 60,
+      short: settings.shortBreakMinutes * 60,
+      long: settings.longBreakMinutes * 60,
+    }),
+    [settings.focusMinutes, settings.shortBreakMinutes, settings.longBreakMinutes]
+  );
+
+  // Apply appearance preferences (accent CSS variable & reduced motion)
+  useEffect(() => {
+    saveWorkspaceSettings(settings);
+    document.documentElement.style.setProperty("--moon-crimson", settings.accentColor);
+    document.documentElement.classList.toggle("moon-reduce-motion", settings.reduceMotion);
+  }, [settings]);
+
+  // Sync timer countdown when duration settings change while paused
+  useEffect(() => {
+    if (!timerRunning) {
+      setTimerSeconds(timerDurationsSeconds[timerMode]);
+    }
+  }, [timerDurationsSeconds, timerMode, timerRunning]);
+
+  // Sync browser Back/Forward with direct legal page URLs (/privacy, /terms, /legal, /licenses)
+  useEffect(() => {
+    const onPopState = () => {
+      const matched = parseLegalPageFromPath(window.location.pathname);
+      if (matched) {
+        setLegalPage(matched);
+        setActiveApp("legal");
+      } else {
+        setActiveApp((cur) => (cur === "legal" ? "home" : cur));
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Keep clean root URL whenever navigating away from a legal route
+  useEffect(() => {
+    if (activeApp !== "legal" && parseLegalPageFromPath(window.location.pathname)) {
+      window.history.pushState(null, "", "/");
+    }
+  }, [activeApp]);
+
+  const openLegalPage = useCallback((page: LegalPageId) => {
+    setLegalPage(page);
+    setActiveApp("legal");
+    const targetPath = LEGAL_PATHS[page];
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+  }, []);
+
+  const closeLegalPage = useCallback(() => {
+    setActiveApp("home");
+    if (window.location.pathname !== "/") {
+      window.history.pushState(null, "", "/");
+    }
+  }, []);
+
+  // Persist workspace changes cleanly without blocking rapid ink strokes on main thread
+  const latestFilesRef = React.useRef(files);
+  latestFilesRef.current = files;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveWorkspaceFiles(latestFilesRef.current);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [files]);
+
+  useEffect(() => {
+    const flushNow = () => saveWorkspaceFiles(latestFilesRef.current);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushNow();
+      }
+    };
+    window.addEventListener("beforeunload", flushNow);
+    window.addEventListener("pagehide", flushNow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("beforeunload", flushNow);
+      window.removeEventListener("pagehide", flushNow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    saveWorkspaceFolders(folders);
+  }, [folders]);
+
+  useEffect(() => {
+    saveScratchpadNotes(notes);
+  }, [notes]);
+
+  // Pomodoro timer tick
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(() => {
+      setTimerSeconds((s) => {
+        if (s <= 1) {
+          setTimerRunning(false);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [timerRunning]);
+
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+., Ctrl+,)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((o) => !o);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ".") {
+        e.preventDefault();
+        setScratchpadOpen((o) => !o);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setActiveApp("settings");
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        const target = e.target as HTMLElement | null;
+        const isEditable =
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable ||
+            Boolean(target.closest("[contenteditable='true'], .moon-doc-canvas")));
+        if (!isEditable) {
+          e.preventDefault();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const getActiveFile = useCallback(
+    (kind: WorkspaceFileKind): WorkspaceFile | null => {
+      const targetId = activeFileIdByKind[kind];
+      const found = files.find((f) => f.id === targetId && f.kind === kind);
+      if (found) return found;
+      return files.find((f) => f.kind === kind) ?? null;
+    },
+    [files, activeFileIdByKind]
+  );
+
+  const updateFileById = useCallback(
+    (id: string, patch: Partial<WorkspaceFile>) => {
+      setFiles((prev) =>
+        prev.map((f) => (f.id === id ? { ...f, ...patch, updatedAt: Date.now() } : f))
+      );
+    },
+    []
+  );
+
+  // ==================== DIVIDERS & SUBJECTS CRUD ====================
+
+  const handleCreateDivider = useCallback((name: string) => {
+    setFolders((prev) => ({
+      ...prev,
+      dividers: [
+        ...prev.dividers,
+        { id: uid("div"), name, collapsed: false, order: prev.dividers.length },
+      ],
+    }));
+  }, []);
+
+  const handleRenameDivider = useCallback((id: string, name: string) => {
+    setFolders((prev) => ({
+      ...prev,
+      dividers: prev.dividers.map((d) => (d.id === id ? { ...d, name } : d)),
+    }));
+  }, []);
+
+  const handleDeleteDivider = useCallback((id: string) => {
+    setFolders((prev) => ({
+      dividers: prev.dividers.filter((d) => d.id !== id),
+      subjects: prev.subjects.map((s) => (s.dividerId === id ? { ...s, dividerId: null } : s)),
+    }));
+  }, []);
+
+  const handleToggleDividerCollapsed = useCallback((id: string) => {
+    setFolders((prev) => ({
+      ...prev,
+      dividers: prev.dividers.map((d) =>
+        d.id === id ? { ...d, collapsed: !d.collapsed } : d
+      ),
+    }));
+  }, []);
+
+  const handleCreateSubject = useCallback(
+    (name: string, color: string, dividerId: string | null) => {
+      setFolders((prev) => ({
+        ...prev,
+        subjects: [
+          ...prev.subjects,
+          { id: uid("sub"), name, color, dividerId, order: prev.subjects.length },
+        ],
+      }));
+    },
+    []
+  );
+
+  const handleUpdateSubject = useCallback(
+    (id: string, patch: { name?: string; color?: string; dividerId?: string | null }) => {
+      setFolders((prev) => ({
+        ...prev,
+        subjects: prev.subjects.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      }));
+    },
+    []
+  );
+
+  const handleDeleteSubject = useCallback((id: string) => {
+    setFolders((prev) => ({
+      ...prev,
+      subjects: prev.subjects.filter((s) => s.id !== id),
+    }));
+    setFiles((prev) =>
+      prev.map((f) => (f.subjectId === id ? { ...f, subjectId: null } : f))
+    );
+  }, []);
+
+  const handleMoveFileToSubject = useCallback(
+    (fileId: string, subjectId: string | null) => {
+      setFiles((prev) =>
+        prev.map((f) => (f.id === fileId ? { ...f, subjectId } : f))
+      );
+    },
+    []
+  );
+
+  // ==================== FILE CREATION & OPERATIONS ====================
+
+  const handleCreateFromTemplate = useCallback(
+    async (kind: WorkspaceFileKind, templateId?: string, subjectId?: string | null) => {
+      const now = Date.now();
+      let newFile: WorkspaceFile;
+
+      if (kind === "doc") {
+        const tpl = templateId ? DOC_TEMPLATES.find((t) => t.id === templateId) : undefined;
+        const blankDoc: MoonDocData = {
+          ...createBlankDocData(),
+          pageSize: settings.docPageSize,
+          fontFamily: settings.docFontFamily,
+          fontSize: settings.docFontSize,
+          margins: settings.docMargins,
+          showPageNumbers: settings.docShowPageNumbers,
+        };
+        newFile = {
+          id: uid("file"),
+          name: tpl ? tpl.name : "Untitled Document",
+          kind: "doc",
+          createdAt: now,
+          updatedAt: now,
+          summary: tpl ? tpl.description : "Blank document",
+          data: tpl ? structuredClone(tpl.data) : blankDoc,
+        };
+      } else if (kind === "slide") {
+        const tpl = templateId ? SLIDE_TEMPLATES.find((t) => t.id === templateId) : undefined;
+        const blankDeck: MoonSlideDeckData = {
+          theme: "crimson-classic",
+          slides: [createSlideFromLayout(settings.slideStarterLayout)],
+        };
+        newFile = {
+          id: uid("file"),
+          name: tpl ? tpl.name : "Untitled Presentation",
+          kind: "slide",
+          createdAt: now,
+          updatedAt: now,
+          summary: tpl ? tpl.description : "Blank presentation",
+          data: tpl ? structuredClone(tpl.data) : blankDeck,
+        };
+      } else if (kind === "sheet") {
+        const tpl = templateId ? SHEET_TEMPLATES.find((t) => t.id === templateId) : undefined;
+        newFile = {
+          id: uid("file"),
+          name: tpl ? tpl.name : "Untitled Sheet",
+          kind: "sheet",
+          createdAt: now,
+          updatedAt: now,
+          summary: tpl ? tpl.description : "Blank workbook",
+          data: tpl ? structuredClone(tpl.data) : createBlankSheetData(),
+        };
+      } else {
+        let bytes: Uint8Array;
+        let name = `Note ${new Date().toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        })}.pdf`;
+        let summary = "1 page · Blank note";
+        if (templateId === "pdf-signoff") {
+          bytes = await generateSignOffPdf();
+          name = "Approval & Sign-Off Form.pdf";
+          summary = "1 page · Authorization sheet";
+        } else if (templateId === "pdf-sample") {
+          bytes = await generateSampleMoonPdf();
+          name = "Multi-Page Review Sample.pdf";
+          summary = "3 pages · Review packet";
+        } else {
+          bytes = await generateBlankPdf(1);
+        }
+        const fileId = uid("file");
+        await savePdfBinary(fileId, bytes);
+        newFile = {
+          id: fileId,
+          name,
+          kind: "pdf",
+          createdAt: now,
+          updatedAt: now,
+          subjectId: subjectId ?? null,
+          summary,
+          data: {
+            pdfBase64: bytes.byteLength < 400_000 ? uint8ToBase64(bytes) : "",
+            blobKey: fileId,
+            byteLength: bytes.byteLength,
+            annotations: [],
+            watermark: templateId ? "" : settings.pdfDefaultWatermark,
+          } satisfies MoonPdfData,
+        };
+      }
+
+      setFiles((prev) => [newFile, ...prev]);
+      setActiveFileIdByKind((prev) => ({ ...prev, [kind]: newFile.id }));
+      setActiveApp(kind);
+    },
+    [settings]
+  );
+
+  const handleCreatePaperTemplateNote = useCallback(
+    async (
+      templateId: PdfPaperTemplateId,
+      tone: PdfPaperTone,
+      subjectId?: string | null
+    ) => {
+      const now = Date.now();
+      const meta = getPaperTemplateMeta(templateId);
+      const bytes = await generatePaperTemplatePdf(templateId, tone, 1);
+      const dateStamp = new Date().toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      });
+      const name =
+        templateId === "blank" && tone === "white"
+          ? `Note ${dateStamp}.pdf`
+          : `${meta.name} (${dateStamp}).pdf`;
+      const fileId = uid("file");
+      await savePdfBinary(fileId, bytes);
+      const newFile: WorkspaceFile = {
+        id: fileId,
+        name,
+        kind: "pdf",
+        createdAt: now,
+        updatedAt: now,
+        subjectId: subjectId ?? null,
+        summary: `1 page · ${meta.shortName}`,
+        data: {
+          pdfBase64: bytes.byteLength < 400_000 ? uint8ToBase64(bytes) : "",
+          blobKey: fileId,
+          byteLength: bytes.byteLength,
+          annotations: [],
+          watermark: settings.pdfDefaultWatermark,
+          paperTemplate: templateId,
+          paperTone: tone,
+        } satisfies MoonPdfData,
+      };
+      setFiles((prev) => [newFile, ...prev]);
+      setActiveFileIdByKind((prev) => ({ ...prev, pdf: newFile.id }));
+      setActiveApp("pdf");
+      void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes });
+    },
+    [settings.pdfDefaultWatermark]
+  );
+
+  const handleImportDocFile = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const res = await importDocumentFileToMoonDoc(file);
+        const now = Date.now();
+        const newDoc: WorkspaceFile = {
+          id: uid("file"),
+          name: res.title,
+          kind: "doc",
+          createdAt: now,
+          updatedAt: now,
+          summary: `${res.wordCount} words · ${res.formatLabel}`,
+          data: {
+            ...createBlankDocData(),
+            html: res.html,
+            pageSize: settings.docPageSize,
+            fontFamily: settings.docFontFamily,
+            fontSize: settings.docFontSize,
+            margins: settings.docMargins,
+            showPageNumbers: settings.docShowPageNumbers,
+          } satisfies MoonDocData,
+        };
+        setFiles((prev) => [newDoc, ...prev]);
+        setActiveFileIdByKind((prev) => ({ ...prev, doc: newDoc.id }));
+        setActiveApp("doc");
+        return {
+          ok: true,
+          message: `Imported ${res.title} (${res.formatLabel} · ${res.wordCount} words)`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Could not import this document file.",
+        };
+      }
+    },
+    [settings]
+  );
+
+  const handleImportSlideFile = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const res = await importPresentationFileToMoonSlide(file);
+        const now = Date.now();
+        const newDeck: WorkspaceFile = {
+          id: uid("file"),
+          name: res.title,
+          kind: "slide",
+          createdAt: now,
+          updatedAt: now,
+          summary: `${res.slideCount} slide${res.slideCount === 1 ? "" : "s"} · ${res.formatLabel}`,
+          data: res.data,
+        };
+        setFiles((prev) => [newDeck, ...prev]);
+        setActiveFileIdByKind((prev) => ({ ...prev, slide: newDeck.id }));
+        setActiveApp("slide");
+        return {
+          ok: true,
+          message: `Imported ${res.title} (${res.formatLabel} · ${res.slideCount} slide${
+            res.slideCount === 1 ? "" : "s"
+          })`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error ? err.message : "Could not import this presentation file.",
+        };
+      }
+    },
+    []
+  );
+
+  const handleImportSheetFile = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const res = await importSpreadsheetFileToMoonSheet(file);
+        const now = Date.now();
+        const newSheet: WorkspaceFile = {
+          id: uid("file"),
+          name: res.title,
+          kind: "sheet",
+          createdAt: now,
+          updatedAt: now,
+          summary: `${res.tabCount} sheet${res.tabCount === 1 ? "" : "s"} · ${res.cellCount} cells · ${res.formatLabel}`,
+          data: res.data,
+        };
+        setFiles((prev) => [newSheet, ...prev]);
+        setActiveFileIdByKind((prev) => ({ ...prev, sheet: newSheet.id }));
+        setActiveApp("sheet");
+        return {
+          ok: true,
+          message: `Imported ${res.title} (${res.formatLabel} · ${res.tabCount} sheet${
+            res.tabCount === 1 ? "" : "s"
+          })`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error ? err.message : "Could not import this spreadsheet file.",
+        };
+      }
+    },
+    []
+  );
+
+  const handleImportPdfFile = useCallback(
+    async (file: File, subjectId?: string | null): Promise<{ ok: boolean; message?: string }> => {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.byteLength === 0) {
+          return { ok: false, message: "Selected PDF file is empty." };
+        }
+        if (!hasValidPdfHeader(bytes)) {
+          return { ok: false, message: "Selected file is not a valid PDF document." };
+        }
+        const now = Date.now();
+        const fileId = uid("file");
+        await savePdfBinary(fileId, bytes);
+        const newPdf: WorkspaceFile = {
+          id: fileId,
+          name: file.name,
+          kind: "pdf",
+          createdAt: now,
+          updatedAt: now,
+          subjectId: subjectId ?? null,
+          summary: "Imported PDF",
+          data: {
+            pdfBase64: bytes.byteLength < 400_000 ? uint8ToBase64(bytes) : "",
+            blobKey: fileId,
+            byteLength: bytes.byteLength,
+            annotations: [],
+            watermark: "",
+          } satisfies MoonPdfData,
+        };
+        setFiles((prev) => [newPdf, ...prev]);
+        setActiveFileIdByKind((prev) => ({ ...prev, pdf: newPdf.id }));
+        setActiveApp("pdf");
+
+        // Pre-render Page 1 dashboard thumbnail & true page count in background
+        void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes }).then((thumb) => {
+          if (thumb?.numPages) {
+            const pagesLabel = `${thumb.numPages} page${thumb.numPages === 1 ? "" : "s"}`;
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.id === fileId && f.summary === "Imported PDF" ? { ...f, summary: pagesLabel } : f
+              )
+            );
+          }
+        });
+        return { ok: true };
+      } catch (err) {
+        console.error("Failed to import local PDF:", err);
+        return { ok: false, message: "Could not read this PDF file." };
+      }
+    },
+    []
+  );
+
+  const handleOpenFile = useCallback((file: WorkspaceFile) => {
+    setActiveFileIdByKind((prev) => ({ ...prev, [file.kind]: file.id }));
+    setActiveApp(file.kind);
+  }, []);
+
+  const handleOpenInMoonPdf = useCallback(async (pdfBytes: Uint8Array, suggestedName: string) => {
+    const now = Date.now();
+    const fileId = uid("file");
+    await savePdfBinary(fileId, pdfBytes);
+    const newPdf: WorkspaceFile = {
+      id: fileId,
+      name: suggestedName,
+      kind: "pdf",
+      createdAt: now,
+      updatedAt: now,
+      subjectId: null,
+      summary: "Exported from Docs · Slides · Sheets",
+      data: {
+        pdfBase64: pdfBytes.byteLength < 400_000 ? uint8ToBase64(pdfBytes) : "",
+        blobKey: fileId,
+        byteLength: pdfBytes.byteLength,
+        annotations: [],
+        watermark: "",
+      } satisfies MoonPdfData,
+    };
+    setFiles((prev) => [newPdf, ...prev]);
+    setActiveFileIdByKind((prev) => ({ ...prev, pdf: newPdf.id }));
+    setActiveApp("pdf");
+    void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: pdfBytes });
+  }, []);
+
+  const handleDeleteFile = useCallback((id: string) => {
+    const target = latestFilesRef.current.find((f) => f.id === id);
+    const blobKey =
+      target?.kind === "pdf" && target.data && typeof target.data === "object"
+        ? (target.data as MoonPdfData).blobKey
+        : undefined;
+    void deletePdfBinary(id);
+    if (blobKey && blobKey !== id) {
+      void deletePdfBinary(blobKey);
+    }
+    setFiles((prev) => prev.filter((f) => f.id !== id));
+  }, []);
+
+  const handleDuplicateFile = useCallback((id: string) => {
+    setFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (!target) return prev;
+      const newId = uid("file");
+      const clonedData = structuredClone(target.data);
+      if (target.kind === "pdf") {
+        const srcPdf = target.data as MoonPdfData;
+        const srcKey = srcPdf.blobKey || target.id;
+        (clonedData as MoonPdfData).blobKey = newId;
+        void loadPdfBinary(srcKey).then((bytes) => {
+          if (bytes && bytes.byteLength > 0) {
+            void savePdfBinary(newId, bytes);
+          } else if (srcPdf.pdfBase64) {
+            try {
+              const fallbackBytes = base64ToUint8(srcPdf.pdfBase64);
+              if (fallbackBytes.byteLength > 0) {
+                void savePdfBinary(newId, fallbackBytes);
+              }
+            } catch {
+              // ignore invalid base64
+            }
+          }
+        });
+      }
+      const copy: WorkspaceFile = {
+        ...structuredClone(target),
+        id: newId,
+        data: clonedData,
+        name: `${target.name} (Copy)`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        pinned: false,
+      };
+      return [copy, ...prev];
+    });
+  }, []);
+
+  const handleTogglePin = useCallback((id: string) => {
+    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, pinned: !f.pinned } : f)));
+  }, []);
+
+  const handleImportBackup = useCallback(
+    (payload: {
+      files?: WorkspaceFile[];
+      notes?: ScratchpadNote[];
+      settings?: Partial<WorkspaceSettings>;
+    }) => {
+      if (payload.settings) {
+        setSettings((prev) => ({ ...prev, ...payload.settings }));
+      }
+      if (payload.files) {
+        for (const f of payload.files) {
+          if (f.kind === "pdf" && f.data && typeof f.data === "object") {
+            const pdfData = f.data as MoonPdfData;
+            if (pdfData.pdfBase64) {
+              try {
+                const bytes = base64ToUint8(pdfData.pdfBase64);
+                if (bytes.byteLength > 0) {
+                  void savePdfBinary(pdfData.blobKey || f.id, bytes);
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+        setFiles((prev) => {
+          const existingIds = new Set(prev.map((f) => f.id));
+          const incoming = payload.files!.filter((f) => !existingIds.has(f.id));
+          return [...incoming, ...prev];
+        });
+      }
+      if (payload.notes) {
+        setNotes((prev) => {
+          const existingIds = new Set(prev.map((n) => n.id));
+          const incoming = payload.notes!.filter((n) => !existingIds.has(n.id));
+          return [...incoming, ...prev];
+        });
+      }
+    },
+    []
+  );
+
+  const activePdfFile = useMemo(() => getActiveFile("pdf"), [getActiveFile]);
+  const activeDocFile = useMemo(() => getActiveFile("doc"), [getActiveFile]);
+  const activeSlideFile = useMemo(() => getActiveFile("slide"), [getActiveFile]);
+  const activeSheetFile = useMemo(() => getActiveFile("sheet"), [getActiveFile]);
+
+  const ensureAndNavigate = useCallback(
+    (app: MoonAppId) => {
+      if (app === "doc" && !activeDocFile) {
+        void handleCreateFromTemplate("doc");
+        return;
+      }
+      if (app === "slide" && !activeSlideFile) {
+        void handleCreateFromTemplate("slide");
+        return;
+      }
+      if (app === "sheet" && !activeSheetFile) {
+        void handleCreateFromTemplate("sheet");
+        return;
+      }
+      if (app === "pdf" && !activePdfFile) {
+        void handleCreateFromTemplate("pdf");
+        return;
+      }
+      setActiveApp(app);
+    },
+    [activeDocFile, activeSlideFile, activeSheetFile, activePdfFile, handleCreateFromTemplate]
+  );
+
+  const isInSuiteApp =
+    activeApp === "suite" ||
+    activeApp === "doc" ||
+    activeApp === "slide" ||
+    activeApp === "sheet";
+
+  const timerLabel = `${String(Math.floor(timerSeconds / 60)).padStart(2, "0")}:${String(
+    timerSeconds % 60
+  ).padStart(2, "0")}`;
+
+  const t = useCallback(
+    (key: Parameters<typeof translateMessage>[1], vars?: Record<string, string | number>) =>
+      translateMessage(settings.language, key, vars),
+    [settings.language]
+  );
+
+  return (
+    <I18nProvider
+      lang={settings.language}
+      onChangeLang={(language) => setSettings((prev) => ({ ...prev, language }))}
+    >
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F4F6FA] text-[#0F172A]">
+      {/* Unified Moon Studio Top Navigation Bar */}
+      <header
+        className={`no-print z-40 flex shrink-0 items-center justify-between gap-3 border-b border-[#E6DEDE] bg-white px-4 ${
+          settings.compactHeader || activeApp === "pdf" ? "h-11" : "h-13"
+        }`}
+      >
+        {/* Left: Brand & Clean 3-Space Navigation */}
+        <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            onClick={() => setActiveApp("home")}
+            className="flex items-center gap-2 text-left transition hover:opacity-85"
+          >
+            <MoonLogo size={settings.compactHeader || activeApp === "pdf" ? 24 : 28} />
+            <span className="font-display text-sm font-extrabold tracking-tight text-[#1C1917]">
+              Moon
+            </span>
+          </button>
+
+          {/* Primary Clean Segmented Switcher */}
+          <nav className="flex items-center gap-0.5 rounded-full bg-[#F5F0F0] p-1">
+            <button
+              type="button"
+              onClick={() => setActiveApp("home")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                activeApp === "home"
+                  ? "bg-white text-[#B81D24] shadow-2xs"
+                  : "text-[#57534E] hover:text-[#1C1917]"
+              }`}
+            >
+              <FolderKanban className="h-3.5 w-3.5" />
+              <span>{t("nav.library")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => ensureAndNavigate("pdf")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                activeApp === "pdf"
+                  ? "bg-white text-[#B81D24] shadow-2xs"
+                  : "text-[#57534E] hover:text-[#1C1917]"
+              }`}
+            >
+              <FileCheck2 className="h-3.5 w-3.5" />
+              <span>{t("nav.moonpdf")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveApp("suite")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                isInSuiteApp
+                  ? "bg-white text-[#1C1917] shadow-2xs"
+                  : "text-[#57534E] hover:text-[#1C1917]"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t("nav.suite")}</span>
+              <span className="sm:hidden">{t("nav.suiteShort")}</span>
+            </button>
+          </nav>
+
+          {/* Subtle Sub-Pills ONLY when inside the extra Docs / Slides / Sheets space */}
+          {(activeApp === "doc" || activeApp === "slide" || activeApp === "sheet") && (
+            <div className="hidden items-center gap-1 border-l border-[#E2E6EE] pl-3 md:flex">
+              {(
+                [
+                  { id: "doc" as const, label: t("nav.doc"), icon: FileText, activeCls: "bg-[#EFF6FF] text-[#1D4ED8]" },
+                  { id: "slide" as const, label: t("nav.slide"), icon: Presentation, activeCls: "bg-[#FFFBEB] text-[#B45309]" },
+                  { id: "sheet" as const, label: t("nav.sheet"), icon: FileSpreadsheet, activeCls: "bg-[#ECFDF5] text-[#047857]" },
+                ] as const
+              ).map((sub) => {
+                const Icon = sub.icon;
+                const active = activeApp === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => ensureAndNavigate(sub.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active ? sub.activeCls : "text-[#64748B] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    {sub.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Quick Search, Scratchpad/Timer, Language & Settings */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCommandOpen(true)}
+            title={t("nav.searchTitle")}
+            className="hidden items-center gap-1.5 rounded-full border border-[#E2E6EE] bg-[#F8FAFC] px-3 py-1 text-xs font-medium text-[#64748B] transition hover:border-[#2563EB] hover:text-[#0F172A] lg:inline-flex"
+          >
+            <Command className="h-3.5 w-3.5 text-[#2563EB]" />
+            <span>{t("nav.search")}</span>
+            <kbd className="rounded bg-white px-1.5 py-0.2 font-mono-code text-[10px] text-[#94A3B8] ring-1 ring-[#E2E6EE]">
+              Ctrl K
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScratchpadOpen(true)}
+            title={t("nav.scratchpadTitle")}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+              timerRunning
+                ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                : "border-[#E2E6EE] bg-white text-[#64748B] hover:border-[#2563EB] hover:text-[#0F172A]"
+            }`}
+          >
+            {timerRunning ? <Timer className="h-3.5 w-3.5" /> : <StickyNote className="h-3.5 w-3.5" />}
+            <span className="hidden font-mono-code sm:inline">
+              {timerRunning ? timerLabel : t("nav.scratchpad")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              openManualFor(
+                activeApp === "slide"
+                  ? "slide"
+                  : activeApp === "sheet"
+                  ? "sheet"
+                  : "doc"
+              )
+            }
+            title={t("nav.manualTitle")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E6EE] bg-white px-2.5 py-1 text-xs font-semibold text-[#64748B] transition hover:border-[#2563EB] hover:text-[#0F172A]"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[#2563EB]" />
+            <span className="hidden sm:inline">{t("nav.manual")}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            title={t("nav.shortcutsTitle")}
+            className="hidden rounded-full border border-[#E2E6EE] bg-white p-1.5 text-[#64748B] hover:border-[#2563EB] hover:text-[#0F172A] sm:inline-flex"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+          </button>
+
+          <LanguageSwitcher />
+
+          <button
+            type="button"
+            onClick={() => setActiveApp((cur) => (cur === "settings" ? "home" : "settings"))}
+            title={t("nav.settingsTitle")}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+              activeApp === "settings"
+                ? "border-[#B81D24] bg-[#B81D24] text-white"
+                : "border-[#E6DEDE] bg-white text-[#57534E] hover:border-[#B81D24] hover:text-[#1C1917]"
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t("nav.settings")}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <main className="min-w-0 flex-1 overflow-hidden">
+          {activeApp === "home" && (
+            <LibraryView
+              files={files}
+              dividers={folders.dividers}
+              subjects={folders.subjects}
+              onOpenFile={handleOpenFile}
+              onCreateNote={(subjectId, templateId) =>
+                void handleCreateFromTemplate("pdf", templateId, subjectId)
+              }
+              onCreateFromPaperTemplate={(templateId, tone, subjectId) =>
+                void handleCreatePaperTemplateNote(templateId, tone, subjectId)
+              }
+              onImportPdfFile={(file, subjectId) => void handleImportPdfFile(file, subjectId)}
+              onOpenCombineModal={(subjectId) => {
+                if (!activePdfFile) {
+                  void handleCreateFromTemplate("pdf", undefined, subjectId).then(() => {
+                    setPdfTriggerAction("merge");
+                  });
+                } else {
+                  setActiveApp("pdf");
+                  setPdfTriggerAction("merge");
+                }
+              }}
+              onOpenSuiteHub={() => setActiveApp("suite")}
+              onOpenLegal={openLegalPage}
+              onDeleteFile={handleDeleteFile}
+              onDuplicateFile={handleDuplicateFile}
+              onToggleFavorite={handleTogglePin}
+              onMoveFileToSubject={handleMoveFileToSubject}
+              onCreateDivider={handleCreateDivider}
+              onRenameDivider={handleRenameDivider}
+              onDeleteDivider={handleDeleteDivider}
+              onToggleDividerCollapsed={handleToggleDividerCollapsed}
+              onCreateSubject={handleCreateSubject}
+              onUpdateSubject={handleUpdateSubject}
+              onDeleteSubject={handleDeleteSubject}
+            />
+          )}
+
+          {activeApp === "suite" && (
+            <SuiteHubView
+              files={files}
+              onBackToLibrary={() => setActiveApp("home")}
+              onOpenFile={handleOpenFile}
+              onCreateFromTemplate={(kind, templateId) =>
+                void handleCreateFromTemplate(kind, templateId)
+              }
+              onImportDocFile={handleImportDocFile}
+              onImportSlideFile={handleImportSlideFile}
+              onImportSheetFile={handleImportSheetFile}
+              onOpenManual={(tool) => openManualFor(tool)}
+              onDeleteFile={handleDeleteFile}
+              onDuplicateFile={handleDuplicateFile}
+              onTogglePin={handleTogglePin}
+            />
+          )}
+
+          {activeApp === "pdf" && (
+            <WorkspaceErrorBoundary
+              label="MoonPDF"
+              onReset={() => setActiveApp("home")}
+            >
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center bg-[#EEF1F6] text-xs font-semibold text-[#64748B]">
+                    {t("nav.loadingStudio")}
+                  </div>
+                }
+              >
+                <MoonPdfEditor
+                  key={activePdfFile?.id || "default-pdf"}
+                  fileId={activePdfFile?.id || "default-pdf"}
+                  fileName={activePdfFile?.name ?? "Untitled.pdf"}
+                  initialData={(activePdfFile?.data as MoonPdfData) || null}
+                  workspaceFiles={files}
+                  subjects={folders.subjects}
+                  subjectId={activePdfFile?.subjectId ?? null}
+                  onChangeSubject={(nextSubId) => {
+                    if (activePdfFile) handleMoveFileToSubject(activePdfFile.id, nextSubId);
+                  }}
+                  onBackToLibrary={() => setActiveApp("home")}
+                  onOpenLocalPdfAsNew={(file) =>
+                    handleImportPdfFile(file, activePdfFile?.subjectId ?? null)
+                  }
+                  defaultInkColor={settings.pdfInkColor}
+                  defaultZoom={settings.pdfDefaultZoom}
+                  gestureConfig={{
+                    palmRejection: settings.pdfPalmRejection,
+                    holdShape: settings.pdfGestureHoldShape,
+                    touchUndoRedo: settings.pdfGestureTouchUndoRedo,
+                    quickRadial: settings.pdfGestureQuickRadial,
+                    barrelToggle: settings.pdfGestureBarrelToggle,
+                  }}
+                  customColors={settings.pdfCustomColors}
+                  onUpdatePdfSettings={(patch) =>
+                    setSettings((prev) => ({ ...prev, ...patch }))
+                  }
+                  triggerAction={pdfTriggerAction}
+                  onClearTriggerAction={() => setPdfTriggerAction(null)}
+                  onRename={(name) => {
+                    if (activePdfFile) updateFileById(activePdfFile.id, { name });
+                  }}
+                  onSaveData={(pdfData, summary) => {
+                    if (activePdfFile) {
+                      updateFileById(activePdfFile.id, { data: pdfData, summary });
+                    }
+                  }}
+                />
+              </Suspense>
+            </WorkspaceErrorBoundary>
+          )}
+
+          {activeApp === "doc" && activeDocFile && (
+            <WorkspaceErrorBoundary label="MoonDoc" onReset={() => setActiveApp("suite")}>
+              <MoonDocEditor
+                key={activeDocFile.id}
+                fileName={activeDocFile.name}
+                data={activeDocFile.data as MoonDocData}
+                authorName={settings.displayName}
+                onRename={(name) => updateFileById(activeDocFile.id, { name })}
+                onChange={(docData, summary) =>
+                  updateFileById(activeDocFile.id, { data: docData, summary })
+                }
+                onOpenInMoonPdf={handleOpenInMoonPdf}
+                onOpenManual={() => openManualFor("doc")}
+              />
+            </WorkspaceErrorBoundary>
+          )}
+
+          {activeApp === "slide" && activeSlideFile && (
+            <WorkspaceErrorBoundary label="MoonSlide" onReset={() => setActiveApp("suite")}>
+              <MoonSlideEditor
+                key={activeSlideFile.id}
+                fileName={activeSlideFile.name}
+                data={activeSlideFile.data as MoonSlideDeckData}
+                onRename={(name) => updateFileById(activeSlideFile.id, { name })}
+                onChange={(deckData, summary) =>
+                  updateFileById(activeSlideFile.id, { data: deckData, summary })
+                }
+                onOpenInMoonPdf={handleOpenInMoonPdf}
+                onOpenManual={() => openManualFor("slide")}
+              />
+            </WorkspaceErrorBoundary>
+          )}
+
+          {activeApp === "sheet" && activeSheetFile && (
+            <WorkspaceErrorBoundary label="MoonSheet" onReset={() => setActiveApp("suite")}>
+              <MoonSheetEditor
+                key={activeSheetFile.id}
+                fileName={activeSheetFile.name}
+                data={activeSheetFile.data as MoonSheetWorkbookData}
+                currency={settings.sheetCurrency}
+                onRename={(name) => updateFileById(activeSheetFile.id, { name })}
+                onChange={(sheetData, summary) =>
+                  updateFileById(activeSheetFile.id, { data: sheetData, summary })
+                }
+                onOpenManual={() => openManualFor("sheet")}
+              />
+            </WorkspaceErrorBoundary>
+          )}
+
+          {activeApp === "settings" && (
+            <SettingsView
+              settings={settings}
+              files={files}
+              notes={notes}
+              onChangeSettings={setSettings}
+              onResetSettings={() => setSettings({ ...DEFAULT_WORKSPACE_SETTINGS })}
+              onImportBackup={handleImportBackup}
+              onClearAllFiles={() => {
+                void clearAllPdfBinaries();
+                setFiles([]);
+                setActiveFileIdByKind({ pdf: null, doc: null, slide: null, sheet: null });
+              }}
+              onClearAllNotes={() => setNotes([])}
+              onOpenLegal={openLegalPage}
+            />
+          )}
+
+          {activeApp === "legal" && (
+            <LegalPagesView
+              page={legalPage}
+              onSelectPage={openLegalPage}
+              onBack={closeLegalPage}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Modals & Drawers */}
+      <CommandPalette
+        isOpen={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        files={files}
+        onNavigate={ensureAndNavigate}
+        onOpenFile={handleOpenFile}
+        onCreateNew={(k) => void handleCreateFromTemplate(k)}
+        onOpenScratchpad={() => setScratchpadOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenManual={() =>
+          openManualFor(
+            activeApp === "slide" ? "slide" : activeApp === "sheet" ? "sheet" : "doc"
+          )
+        }
+      />
+
+      <ScratchpadDrawer
+        isOpen={scratchpadOpen}
+        onClose={() => setScratchpadOpen(false)}
+        notes={notes}
+        onChangeNotes={setNotes}
+        timerSeconds={timerSeconds}
+        timerRunning={timerRunning}
+        timerMode={timerMode}
+        timerDurationsMinutes={{
+          focus: settings.focusMinutes,
+          short: settings.shortBreakMinutes,
+          long: settings.longBreakMinutes,
+        }}
+        onToggleTimer={() => setTimerRunning((r) => !r)}
+        onResetTimer={() => {
+          setTimerRunning(false);
+          setTimerSeconds(timerDurationsSeconds[timerMode]);
+        }}
+        onSetTimerMode={(mode) => {
+          setTimerMode(mode);
+          setTimerRunning(false);
+          setTimerSeconds(timerDurationsSeconds[mode]);
+        }}
+      />
+
+      <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <WorkspaceManualModal
+        open={manualOpen}
+        initialTool={manualTool}
+        onClose={() => setManualOpen(false)}
+        onOpenTool={(tool) => ensureAndNavigate(tool)}
+      />
+    </div>
+    </I18nProvider>
+  );
+}
+
+export default App;
