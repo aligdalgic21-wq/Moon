@@ -1,39 +1,76 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  Bold,
   BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Circle,
+  Copy,
   CopyPlus,
+  Diamond,
   Download,
   FileCheck2,
   Image as ImageIcon,
+  Italic,
+  Layers,
+  MessageSquare,
   Minus,
+  Paintbrush,
   Play,
   Plus,
+  RotateCcw,
+  SlidersHorizontal,
   Square,
+  Strikethrough,
   Trash2,
+  Triangle,
   Type,
+  Underline,
   Upload,
   X,
 } from "lucide-react";
 import type {
+  BorderLineStyle,
+  CanvasPattern,
+  ElementShadowPreset,
   MoonSlideDeckData,
   MoonSlideItem,
+  SlideDeckStyle,
   SlideElement,
   SlideLayout,
+  SlideShapeKind,
+  TemplateChromeStyle,
 } from "../types/workspace";
 import {
+  applyStyleTemplateToDeck,
   createBlankSlideDeckData,
+  createSlideDeckFromStyleTemplate,
   createSlideFromLayout,
-  SLIDE_TEMPLATES,
+  DEFAULT_SLIDE_DECK_STYLE,
+  STYLE_TEMPLATES,
   uid,
 } from "../utils/templates";
+import {
+  BORDER_STYLE_OPTIONS,
+  buildBorderCss,
+  buildSurfaceBackgroundStyle,
+  CHROME_STYLE_OPTIONS,
+  getChromeDecorationLayers,
+  getFontWeightNumber,
+  getShadowCss,
+  isDarkHex,
+  PATTERN_OPTIONS,
+  SHADOW_OPTIONS,
+} from "../utils/canvasStyles";
 import { exportMoonSlideToPdf, triggerFileDownload } from "../utils/pdfExport";
 import {
   importPresentationFileToMoonSlide,
@@ -47,36 +84,73 @@ import { useI18n } from "../i18n";
 
 const SLIDE_TEXT_SWATCHES = [
   { name: "Charcoal", value: "#1C1917" },
+  { name: "Slate", value: "#475569" },
+  { name: "White", value: "#FFFFFF" },
   { name: "Crimson", value: "#B81D24" },
   { name: "Oxford Navy", value: "#1D4E89" },
   { name: "Emerald Pine", value: "#15694E" },
   { name: "Warm Amber", value: "#B45309" },
-  { name: "White", value: "#FFFFFF" },
 ];
 
-const SLIDE_SHAPE_SWATCHES = [
+const SLIDE_FILL_SWATCHES = [
+  { name: "None", value: "" },
+  { name: "White", value: "#FFFFFF" },
   { name: "Blush", value: "#FDF2F2" },
   { name: "Ice Blue", value: "#EFF5FC" },
-  { name: "Mint Sage", value: "#EEF8F4" },
+  { name: "Mint Sage", value: "#ECFDF5" },
   { name: "Warm Sand", value: "#FEF7EC" },
   { name: "Crimson", value: "#B81D24" },
-  { name: "Oxford Navy", value: "#1D4E89" },
-  { name: "Emerald Pine", value: "#15694E" },
+  { name: "Navy", value: "#1D4E89" },
+  { name: "Charcoal", value: "#1E293B" },
+];
+
+const SLIDE_STROKE_SWATCHES = [
+  { name: "None", value: "" },
+  { name: "Stone", value: "#D6D3D1" },
+  { name: "Slate", value: "#64748B" },
   { name: "Charcoal", value: "#1C1917" },
+  { name: "Crimson", value: "#B81D24" },
+  { name: "Navy", value: "#1D4E89" },
+  { name: "Emerald", value: "#15694E" },
+  { name: "Gold", value: "#F59E0B" },
+  { name: "White", value: "#FFFFFF" },
 ];
 
 const SLIDE_BG_SWATCHES = [
   { name: "White", value: "#FFFFFF" },
   { name: "Porcelain", value: "#FAF8F8" },
+  { name: "Warm Ivory", value: "#FBF7F0" },
+  { name: "Ice Mist", value: "#F8FBFD" },
   { name: "Blush", value: "#FDF2F2" },
-  { name: "Ice Blue", value: "#EFF5FC" },
-  { name: "Mint Sage", value: "#EEF8F4" },
+  { name: "Navy", value: "#1D4E89" },
+  { name: "Obsidian", value: "#111827" },
+  { name: "Charcoal", value: "#1A1817" },
+];
+
+const SLIDE_ACCENT_SWATCHES = [
+  { name: "Navy", value: "#1D4E89" },
   { name: "Crimson", value: "#B81D24" },
-  { name: "Oxford Navy", value: "#1D4E89" },
-  { name: "Charcoal", value: "#1E1B1A" },
+  { name: "Emerald", value: "#15694E" },
+  { name: "Sky", value: "#38BDF8" },
+  { name: "Amber", value: "#B45309" },
+  { name: "Plum", value: "#6D28D9" },
+  { name: "Gold", value: "#F59E0B" },
+  { name: "Teal", value: "#0E7490" },
+];
+
+const SHAPE_KIND_OPTIONS: Array<{ id: SlideShapeKind; label: string }> = [
+  { id: "rect", label: "Rect" },
+  { id: "rounded", label: "Card" },
+  { id: "pill", label: "Pill" },
+  { id: "circle", label: "Circle" },
+  { id: "callout", label: "Callout" },
+  { id: "triangle", label: "Triangle" },
+  { id: "diamond", label: "Diamond" },
+  { id: "line", label: "Line" },
 ];
 
 type SlideRibbonTab = "file" | "home" | "insert" | "design" | "transitions";
+type InspectorTab = "element" | "slide";
 
 interface MoonSlideEditorProps {
   fileName: string;
@@ -87,18 +161,91 @@ interface MoonSlideEditorProps {
   onOpenManual?: () => void;
 }
 
-const SLIDE_THEMES: Array<{
-  id: MoonSlideDeckData["theme"];
-  name: string;
-  bg: string;
-  text: string;
-  accent: string;
-}> = [
-  { id: "crimson-classic", name: "Crimson Classic", bg: "#FFFFFF", text: "#1C1917", accent: "#B81D24" },
-  { id: "porcelain-minimal", name: "Porcelain Minimal", bg: "#FAF8F8", text: "#1C1917", accent: "#96161C" },
-  { id: "ivory-studio", name: "Blush Editorial", bg: "#FDF6F6", text: "#292524", accent: "#B81D24" },
-  { id: "editorial-dark", name: "Charcoal Stage", bg: "#1E1B1A", text: "#FAF8F8", accent: "#C81E2B" },
-];
+function getSlideChromeStyle(slide: MoonSlideItem): TemplateChromeStyle {
+  if (slide.chromeStyle) return slide.chromeStyle;
+  return slide.accentBar ? "top-bar" : "none";
+}
+
+function resolveDeckStyle(data: MoonSlideDeckData, slide?: MoonSlideItem): SlideDeckStyle {
+  if (data.deckStyle) return data.deckStyle;
+  const s = slide || data.slides[0];
+  if (!s) return { ...DEFAULT_SLIDE_DECK_STYLE };
+  const bg = s.background || "#FFFFFF";
+  const dark = isDarkHex(bg);
+  return {
+    templateId: data.templateId,
+    themeName: data.theme || "Custom",
+    isDark: dark,
+    background: bg,
+    backgroundEnd: s.backgroundEnd,
+    backgroundAngle: s.backgroundAngle ?? 135,
+    pattern: s.pattern ?? "none",
+    chromeStyle: getSlideChromeStyle(s),
+    accentColor: s.accentColor || "#B81D24",
+    secondaryAccent: s.secondaryAccent || "#F43F5E",
+    chromeThickness: s.chromeThickness ?? 8,
+    borderColor: s.borderColor,
+    borderWidth: s.borderWidth ?? 0,
+    surfaceBg: s.surfaceBg || (dark ? "#1E293B" : "#FDF2F2"),
+    surfaceBorder: s.surfaceBorder || (dark ? "#334155" : "#EED3D4"),
+    headingColor: s.headingColor || (dark ? "#FFFFFF" : "#1C1917"),
+    textColor: s.textColor || (dark ? "#F1F5F9" : "#292524"),
+    mutedColor: s.mutedColor || (dark ? "#94A3B8" : "#78716C"),
+    headingFont: s.headingFont || "Plus Jakarta Sans",
+    bodyFont: s.bodyFont || "Inter",
+    borderRadius: s.borderRadius ?? 8,
+  };
+}
+
+function renderSlideSurfaceChrome(slide: MoonSlideItem, scale = 1) {
+  const chromeStyle = getSlideChromeStyle(slide);
+  const layers = getChromeDecorationLayers({
+    chromeStyle,
+    primaryColor: slide.accentColor || "#B81D24",
+    secondaryColor: slide.secondaryAccent || "#F43F5E",
+    thickness: slide.chromeThickness ?? 8,
+    scale,
+  });
+  return layers.map((layer) => <div key={layer.key} style={layer.style} />);
+}
+
+function getSlideContainerStyle(slide: MoonSlideItem, scale = 1): React.CSSProperties {
+  const bgStyle = buildSurfaceBackgroundStyle({
+    bg: slide.background || "#FFFFFF",
+    bgEnd: slide.backgroundEnd,
+    angle: slide.backgroundAngle ?? 135,
+    pattern: slide.pattern ?? "none",
+    scale,
+  });
+  const border =
+    slide.borderColor && (slide.borderWidth ?? 0) > 0
+      ? `${Math.max(1, (slide.borderWidth || 0) * scale)}px solid ${slide.borderColor}`
+      : undefined;
+  return {
+    ...bgStyle,
+    outline: border ? undefined : undefined,
+    boxShadow: border ? `inset 0 0 0 ${Math.max(1, (slide.borderWidth || 0) * scale)}px ${slide.borderColor}` : undefined,
+  };
+}
+
+function buildElementFillStyle(el: SlideElement): React.CSSProperties {
+  const fill = el.fill;
+  if (!fill) return {};
+  if (el.fillEnd && el.fillEnd.trim()) {
+    return {
+      backgroundColor: fill,
+      backgroundImage: `linear-gradient(${el.fillAngle ?? 135}deg, ${fill} 0%, ${el.fillEnd} 100%)`,
+    };
+  }
+  return { backgroundColor: fill };
+}
+
+function buildElementTextDecoration(el: SlideElement): string | undefined {
+  const parts: string[] = [];
+  if (el.underline) parts.push("underline");
+  if (el.strikethrough) parts.push("line-through");
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
 
 export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   fileName,
@@ -110,6 +257,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
 }) => {
   const { t } = useI18n();
   const [ribbonTab, setRibbonTab] = useState<SlideRibbonTab>("home");
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("slide");
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
   const [presenting, setPresenting] = useState(false);
@@ -132,21 +281,44 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const slideImportInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   const safeIdx = Math.min(activeIndex, Math.max(0, data.slides.length - 1));
   const currentSlide = data.slides[safeIdx] || data.slides[0];
   const selectedEl = currentSlide?.elements.find((e) => e.id === selectedElId) || null;
+
+  const effectiveDeckStyle = useMemo(
+    () => resolveDeckStyle(data, currentSlide),
+    [data, currentSlide]
+  );
+
+  // Switch inspector tab naturally when selecting / deselecting elements
+  useEffect(() => {
+    if (selectedElId) {
+      setInspectorTab("element");
+    } else {
+      setInspectorTab("slide");
+    }
+  }, [selectedElId]);
 
   const flash = (msg: string) => {
     setStatusNotice(msg);
     setTimeout(() => setStatusNotice((cur) => (cur === msg ? null : cur)), 2800);
   };
 
-  const updateDeck = (slides: MoonSlideItem[], theme = data.theme) => {
-    onChange(
-      { theme, slides },
-      `${slides.length} slide${slides.length === 1 ? "" : "s"} · ${theme}`
-    );
+  const updateDeck = (
+    slides: MoonSlideItem[],
+    patch?: Partial<Pick<MoonSlideDeckData, "theme" | "templateId" | "deckStyle">>
+  ) => {
+    const nextTheme = patch?.theme ?? data.theme;
+    const nextDeck: MoonSlideDeckData = {
+      ...data,
+      ...patch,
+      theme: nextTheme,
+      slides,
+    };
+    const label = nextDeck.deckStyle?.themeName || nextTheme || "Styled";
+    onChange(nextDeck, `${slides.length} slide${slides.length === 1 ? "" : "s"} · ${label}`);
   };
 
   const updateCurrentSlide = (updater: (slide: MoonSlideItem) => MoonSlideItem) => {
@@ -161,22 +333,74 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     }));
   };
 
-  // Keyboard navigation in Presentation Mode
+  const reorderElement = (id: string, action: "front" | "forward" | "backward" | "back") => {
+    updateCurrentSlide((s) => {
+      const idx = s.elements.findIndex((e) => e.id === id);
+      if (idx === -1) return s;
+      const arr = [...s.elements];
+      const [item] = arr.splice(idx, 1);
+      if (action === "front") arr.push(item);
+      else if (action === "back") arr.unshift(item);
+      else if (action === "forward") arr.splice(Math.min(arr.length, idx + 1), 0, item);
+      else arr.splice(Math.max(0, idx - 1), 0, item);
+      return { ...s, elements: arr };
+    });
+  };
+
+  const duplicateElement = (el: SlideElement) => {
+    const copy: SlideElement = {
+      ...structuredClone(el),
+      id: uid("el"),
+      x: Math.min(92, +(el.x + 3).toFixed(1)),
+      y: Math.min(90, +(el.y + 3).toFixed(1)),
+    };
+    updateCurrentSlide((s) => ({ ...s, elements: [...s.elements, copy] }));
+    setSelectedElId(copy.id);
+    flash("Duplicated element");
+  };
+
+  const deleteElement = (id: string) => {
+    updateCurrentSlide((s) => ({
+      ...s,
+      elements: s.elements.filter((el) => el.id !== id),
+    }));
+    if (selectedElId === id) setSelectedElId(null);
+  };
+
+  // Keyboard shortcuts: presentation navigation & element delete/duplicate
   useEffect(() => {
-    if (!presenting) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPresenting(false);
-      else if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") {
+      if (presenting) {
+        if (e.key === "Escape") setPresenting(false);
+        else if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") {
+          e.preventDefault();
+          setActiveIndex((i) => Math.min(data.slides.length - 1, i + 1));
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          setActiveIndex((i) => Math.max(0, i - 1));
+        }
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isEditingInput || !selectedEl) return;
+
+      if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        setActiveIndex((i) => Math.min(data.slides.length - 1, i + 1));
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        deleteElement(selectedEl.id);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        setActiveIndex((i) => Math.max(0, i - 1));
+        duplicateElement(selectedEl);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [presenting, data.slides.length]);
+  }, [presenting, data.slides.length, selectedEl]);
 
   // Drag / Resize handlers on stage
   const handleStageMouseMove = (e: React.MouseEvent) => {
@@ -187,19 +411,19 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
 
     if (dragState.mode === "move") {
       updateElement(dragState.id, {
-        x: Math.max(0, Math.min(95, +(dragState.origX + dxPct).toFixed(1))),
-        y: Math.max(0, Math.min(95, +(dragState.origY + dyPct).toFixed(1))),
+        x: Math.max(0, Math.min(96, +(dragState.origX + dxPct).toFixed(1))),
+        y: Math.max(0, Math.min(96, +(dragState.origY + dyPct).toFixed(1))),
       });
     } else {
       updateElement(dragState.id, {
-        w: Math.max(6, Math.min(98, +(dragState.origW + dxPct).toFixed(1))),
-        h: Math.max(4, Math.min(95, +(dragState.origH + dyPct).toFixed(1))),
+        w: Math.max(4, Math.min(100, +(dragState.origW + dxPct).toFixed(1))),
+        h: Math.max(1, Math.min(100, +(dragState.origH + dyPct).toFixed(1))),
       });
     }
   };
 
   const handleAddSlide = (layout: SlideLayout) => {
-    const newSlide = createSlideFromLayout(layout);
+    const newSlide = createSlideFromLayout(layout, effectiveDeckStyle);
     const next = [...data.slides];
     next.splice(safeIdx + 1, 0, newSlide);
     updateDeck(next);
@@ -240,6 +464,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   const insertElement = (el: SlideElement) => {
     updateCurrentSlide((s) => ({ ...s, elements: [...s.elements, el] }));
     setSelectedElId(el.id);
+    setInspectorTab("element");
   };
 
   const insertImageFileOnSlide = (file: File) => {
@@ -254,6 +479,9 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           w: 44,
           h: 48,
           imageUrl: reader.result,
+          objectFit: "cover",
+          borderRadius: effectiveDeckStyle.borderRadius,
+          opacity: 1,
         });
         flash(`Inserted image ${file.name}`);
       }
@@ -301,23 +529,76 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     await importSinglePresentationFile(file);
   };
 
-  const applyTheme = (themeId: MoonSlideDeckData["theme"]) => {
-    const theme = SLIDE_THEMES.find((t) => t.id === themeId) || SLIDE_THEMES[0];
-    const nextSlides = data.slides.map((s) =>
-      s.layout === "section"
-        ? s
-        : {
-            ...s,
-            background: theme.bg,
-            elements: s.elements.map((el) =>
-              el.type === "text" && el.color !== "#B81D24"
-                ? { ...el, color: theme.text }
-                : el
-            ),
-          }
-    );
-    updateDeck(nextSlides, themeId);
-    flash(`Applied ${theme.name} theme`);
+  const handleApplyStyleTemplate = (templateId: string, resetContent: boolean) => {
+    const tpl = STYLE_TEMPLATES.find((item) => item.id === templateId);
+    if (!tpl) return;
+    if (resetContent) {
+      onChange(createSlideDeckFromStyleTemplate(tpl), `1 slide · ${tpl.name}`);
+      onRename(tpl.name);
+      setActiveIndex(0);
+      setSelectedElId(null);
+      flash(`Created new "${tpl.name}" deck`);
+    } else {
+      const styled = applyStyleTemplateToDeck(data, tpl);
+      onChange(
+        styled,
+        `${styled.slides.length} slide${styled.slides.length === 1 ? "" : "s"} · ${tpl.name}`
+      );
+      flash(`Applied "${tpl.name}" style to all slides`);
+    }
+  };
+
+  const handleApplyCurrentSlideStyleToAll = () => {
+    if (!currentSlide) return;
+    const chromeStyle = getSlideChromeStyle(currentSlide);
+    const nextDeckStyle: SlideDeckStyle = {
+      ...effectiveDeckStyle,
+      isDark: isDarkHex(currentSlide.background),
+      background: currentSlide.background,
+      backgroundEnd: currentSlide.backgroundEnd,
+      backgroundAngle: currentSlide.backgroundAngle ?? 135,
+      pattern: currentSlide.pattern ?? "none",
+      chromeStyle,
+      accentColor: currentSlide.accentColor || effectiveDeckStyle.accentColor,
+      secondaryAccent: currentSlide.secondaryAccent || effectiveDeckStyle.secondaryAccent,
+      chromeThickness: currentSlide.chromeThickness ?? effectiveDeckStyle.chromeThickness,
+      borderColor: currentSlide.borderColor,
+      borderWidth: currentSlide.borderWidth ?? 0,
+      surfaceBg: currentSlide.surfaceBg || effectiveDeckStyle.surfaceBg,
+      surfaceBorder: currentSlide.surfaceBorder || effectiveDeckStyle.surfaceBorder,
+      headingColor: currentSlide.headingColor || effectiveDeckStyle.headingColor,
+      textColor: currentSlide.textColor || effectiveDeckStyle.textColor,
+      mutedColor: currentSlide.mutedColor || effectiveDeckStyle.mutedColor,
+      headingFont: currentSlide.headingFont || effectiveDeckStyle.headingFont,
+      bodyFont: currentSlide.bodyFont || effectiveDeckStyle.bodyFont,
+      borderRadius: currentSlide.borderRadius ?? effectiveDeckStyle.borderRadius,
+    };
+
+    const nextSlides = data.slides.map((s) => ({
+      ...s,
+      background: nextDeckStyle.background,
+      backgroundEnd: nextDeckStyle.backgroundEnd,
+      backgroundAngle: nextDeckStyle.backgroundAngle,
+      pattern: nextDeckStyle.pattern,
+      accentBar: nextDeckStyle.chromeStyle === "top-bar",
+      chromeStyle: nextDeckStyle.chromeStyle,
+      accentColor: nextDeckStyle.accentColor,
+      secondaryAccent: nextDeckStyle.secondaryAccent,
+      chromeThickness: nextDeckStyle.chromeThickness,
+      borderColor: nextDeckStyle.borderColor,
+      borderWidth: nextDeckStyle.borderWidth,
+      surfaceBg: nextDeckStyle.surfaceBg,
+      surfaceBorder: nextDeckStyle.surfaceBorder,
+      headingColor: nextDeckStyle.headingColor,
+      textColor: nextDeckStyle.textColor,
+      mutedColor: nextDeckStyle.mutedColor,
+      headingFont: nextDeckStyle.headingFont,
+      bodyFont: nextDeckStyle.bodyFont,
+      borderRadius: nextDeckStyle.borderRadius,
+    }));
+
+    updateDeck(nextSlides, { deckStyle: nextDeckStyle });
+    flash("Applied slide style to all slides & future slides");
   };
 
   const handleExportPdf = async (openInStudio: boolean) => {
@@ -331,64 +612,231 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     }
   };
 
-  const renderElementStatic = (el: SlideElement, scaleFactor = 1, showGuides = false) => {
-    if (el.type === "shape") {
-      if (el.shapeKind === "line") {
+  const renderShapeVisual = (el: SlideElement, scaleFactor: number) => {
+    const kind = el.shapeKind || "rounded";
+    const fill = el.fill ?? "#FDF2F2";
+    const stroke = el.stroke;
+    const strokeWidth = el.strokeWidth ?? (stroke ? 1.5 : 0);
+    const strokeStyle = el.strokeStyle || "solid";
+    const shadow = getShadowCss(el.shadow, scaleFactor);
+    const hasGradient = Boolean(fill && el.fillEnd && el.fillEnd.trim());
+    const gradId = `sg_${el.id}_${Math.round(scaleFactor * 100)}`;
+
+    if (kind === "line") {
+      if (strokeStyle === "dashed" || strokeStyle === "dotted") {
         return (
-          <div
-            className="h-full w-full rounded-full"
-            style={{ backgroundColor: el.fill || "#B81D24" }}
-          />
+          <div className="flex h-full w-full items-center">
+            <div
+              className="w-full"
+              style={{
+                borderTop: `${Math.max(2, (el.strokeWidth || 3) * scaleFactor)}px ${strokeStyle} ${
+                  fill || stroke || "#B81D24"
+                }`,
+                boxShadow: shadow,
+              }}
+            />
+          </div>
         );
       }
       return (
         <div
           className="h-full w-full"
           style={{
-            backgroundColor: el.fill || "#FDF2F2",
-            border: el.stroke ? `${Math.max(1, 1.5 * scaleFactor)}px solid ${el.stroke}` : undefined,
-            borderRadius:
-              el.shapeKind === "circle"
-                ? "9999px"
-                : el.shapeKind === "rounded"
-                ? `${12 * scaleFactor}px`
-                : "2px",
+            ...buildElementFillStyle({ ...el, fill: fill || "#B81D24" }),
+            borderRadius: `${(el.borderRadius ?? 99) * scaleFactor}px`,
+            boxShadow: shadow,
           }}
         />
       );
     }
+
+    if (kind === "triangle" || kind === "diamond") {
+      const points = kind === "triangle" ? "50,3 97,97 3,97" : "50,3 97,50 50,97 3,50";
+      const dash =
+        strokeStyle === "dashed" ? "6 4" : strokeStyle === "dotted" ? "2 3" : undefined;
+      return (
+        <div
+          className="relative flex h-full w-full items-center justify-center"
+          style={{ filter: shadow ? `drop-shadow(0 ${Math.max(1, 4 * scaleFactor)}px ${Math.max(2, 8 * scaleFactor)}px rgba(15,23,42,0.2))` : undefined }}
+        >
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full overflow-visible">
+            {hasGradient && (
+              <defs>
+                <linearGradient id={gradId} gradientTransform={`rotate(${el.fillAngle ?? 135} 0.5 0.5)`}>
+                  <stop offset="0%" stopColor={fill} />
+                  <stop offset="100%" stopColor={el.fillEnd} />
+                </linearGradient>
+              </defs>
+            )}
+            <polygon
+              points={points}
+              fill={fill ? (hasGradient ? `url(#${gradId})` : fill) : "none"}
+              stroke={stroke || "none"}
+              strokeWidth={stroke ? Math.max(1, strokeWidth) : 0}
+              strokeDasharray={dash}
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+          {el.content && (
+            <div
+              className="pointer-events-none absolute inset-0 flex items-center justify-center px-3 text-center leading-tight"
+              style={{
+                fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
+                fontSize: `${(el.fontSize || 16) * scaleFactor}px`,
+                fontWeight: getFontWeightNumber(el.fontWeight || "semibold"),
+                fontStyle: el.italic ? "italic" : "normal",
+                color: el.color || (isDarkHex(fill) ? "#FFFFFF" : "#1C1917"),
+              }}
+            >
+              {el.content}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const radius =
+      kind === "circle" || kind === "pill"
+        ? "9999px"
+        : kind === "rect"
+        ? `${(el.borderRadius ?? 2) * scaleFactor}px`
+        : `${(el.borderRadius ?? (kind === "callout" ? 14 : 12)) * scaleFactor}px`;
+
+    const border = buildBorderCss(stroke, strokeWidth, strokeStyle, scaleFactor);
+    const vJustify =
+      el.verticalAlign === "bottom"
+        ? "flex-end"
+        : el.verticalAlign === "top"
+        ? "flex-start"
+        : "center";
+
+    return (
+      <div
+        className="relative flex h-full w-full flex-col overflow-hidden"
+        style={{
+          ...buildElementFillStyle(el),
+          border,
+          borderRadius: radius,
+          boxShadow: shadow,
+          justifyContent: vJustify,
+          padding: `${(el.padding ?? 8) * scaleFactor}px`,
+        }}
+      >
+        {kind === "callout" && (
+          <div
+            className="pointer-events-none absolute left-0 top-0 bottom-0"
+            style={{
+              width: `${Math.max(2, 5 * scaleFactor)}px`,
+              backgroundColor: stroke || currentSlide?.accentColor || "#B81D24",
+            }}
+          />
+        )}
+        {el.content && (
+          <div
+            className="w-full whitespace-pre-wrap break-words"
+            style={{
+              fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
+              fontSize: `${(el.fontSize || 16) * scaleFactor}px`,
+              fontWeight: getFontWeightNumber(el.fontWeight || "medium"),
+              fontStyle: el.italic ? "italic" : "normal",
+              textDecoration: buildElementTextDecoration(el),
+              textTransform: el.textTransform || "none",
+              textAlign: el.align || "center",
+              lineHeight: el.lineHeight ?? 1.35,
+              letterSpacing: el.letterSpacing ? `${el.letterSpacing}em` : undefined,
+              color: el.color || (isDarkHex(fill) ? "#FFFFFF" : "#1C1917"),
+            }}
+          >
+            {el.content}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderElementStatic = (el: SlideElement, scaleFactor = 1, showGuides = false) => {
+    if (el.type === "shape") {
+      return renderShapeVisual(el, scaleFactor);
+    }
+
     if (el.type === "image" && el.imageUrl) {
+      const border = buildBorderCss(
+        el.stroke,
+        el.strokeWidth ?? (el.stroke ? 2 : 0),
+        el.strokeStyle,
+        scaleFactor
+      );
       return (
         <img
           src={el.imageUrl}
           alt=""
-          className="h-full w-full rounded object-cover pointer-events-none"
+          className="pointer-events-none h-full w-full"
+          style={{
+            objectFit: el.objectFit || "cover",
+            border,
+            borderRadius: `${(el.borderRadius ?? 6) * scaleFactor}px`,
+            boxShadow: getShadowCss(el.shadow, scaleFactor),
+          }}
         />
       );
     }
+
     const isEmpty = !(el.content || "").trim();
-    if (isEmpty && showGuides) {
-      return (
-        <div
-          className="h-full w-full rounded-[2px] border border-dashed border-[#D4C8C8] px-0.5 leading-tight text-[#A8A29E]"
-          style={{ fontSize: `${Math.max(5, (el.fontSize || 18) * scaleFactor)}px` }}
-        >
-          {el.placeholder || ""}
-        </div>
-      );
+    const hasBoxStyle = Boolean(el.fill || el.stroke || (el.shadow && el.shadow !== "none"));
+    const boxStyle: React.CSSProperties = {
+      ...buildElementFillStyle(el),
+      border: buildBorderCss(
+        el.stroke,
+        el.strokeWidth ?? (el.stroke ? 1.5 : 0),
+        el.strokeStyle,
+        scaleFactor
+      ),
+      borderRadius: `${(el.borderRadius ?? 4) * scaleFactor}px`,
+      padding: `${(el.padding ?? (hasBoxStyle ? 10 : 4)) * scaleFactor}px`,
+      boxShadow: getShadowCss(el.shadow, scaleFactor),
+      justifyContent:
+        el.verticalAlign === "middle"
+          ? "center"
+          : el.verticalAlign === "bottom"
+          ? "flex-end"
+          : "flex-start",
+    };
+
+    if (isEmpty && !hasBoxStyle) {
+      if (showGuides) {
+        return (
+          <div
+            className="h-full w-full rounded-[2px] border border-dashed"
+            style={{
+              borderColor: isDarkHex(currentSlide?.background)
+                ? "rgba(255,255,255,0.14)"
+                : "rgba(15,23,42,0.12)",
+            }}
+          />
+        );
+      }
+      return null;
     }
+
     return (
-      <div
-        className="h-full w-full whitespace-pre-wrap break-words leading-snug"
-        style={{
-          fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
-          fontSize: `${(el.fontSize || 20) * scaleFactor}px`,
-          fontWeight: el.fontWeight === "bold" ? 700 : el.fontWeight === "semibold" ? 600 : 400,
-          textAlign: el.align || "left",
-          color: el.color || "#1C1917",
-        }}
-      >
-        {el.content}
+      <div className="flex h-full w-full flex-col overflow-hidden" style={boxStyle}>
+        <div
+          className="w-full whitespace-pre-wrap break-words"
+          style={{
+            fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
+            fontSize: `${(el.fontSize || 20) * scaleFactor}px`,
+            fontWeight: getFontWeightNumber(el.fontWeight),
+            fontStyle: el.italic ? "italic" : "normal",
+            textDecoration: buildElementTextDecoration(el),
+            textTransform: el.textTransform || "none",
+            textAlign: el.align || "left",
+            lineHeight: el.lineHeight ?? 1.3,
+            letterSpacing: el.letterSpacing ? `${el.letterSpacing}em` : undefined,
+            color: el.color || "#1C1917",
+          }}
+        >
+          {el.content}
+        </div>
       </div>
     );
   };
@@ -420,11 +868,9 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           <div className="relative aspect-video w-full max-w-6xl overflow-hidden rounded-xl shadow-2xl">
             <div
               className="relative h-full w-full transition-all duration-300"
-              style={{ backgroundColor: currentSlide.background }}
+              style={getSlideContainerStyle(currentSlide, 1.12)}
             >
-              {currentSlide.accentBar && (
-                <div className="absolute inset-x-0 top-0 h-2 bg-[#B81D24]" />
-              )}
+              {renderSlideSurfaceChrome(currentSlide, 1.12)}
               {currentSlide.elements.map((el) => (
                 <div
                   key={el.id}
@@ -434,6 +880,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                     top: `${el.y}%`,
                     width: `${el.w}%`,
                     height: `${el.h}%`,
+                    opacity: el.opacity ?? 1,
+                    transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
                   }}
                 >
                   {renderElementStatic(el, 1.12)}
@@ -505,7 +953,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             <input
               value={fileName}
               onChange={(e) => onRename(e.target.value)}
-              className="w-48 rounded-lg border border-transparent bg-[#FAF8F8] px-2.5 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#B81D24] focus:bg-white sm:w-56"
+              className="w-44 rounded-lg border border-transparent bg-[#FAF8F8] px-2.5 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#B45309] focus:bg-white sm:w-52"
             />
             <div className="flex items-center gap-0.5">
               {(
@@ -520,7 +968,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setRibbonTab(tab.id)}
+                  onClick={() => {
+                    setRibbonTab(tab.id);
+                    if (tab.id === "design") {
+                      setInspectorOpen(true);
+                      setInspectorTab("slide");
+                    }
+                  }}
                   className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition ${
                     ribbonTab === tab.id
                       ? "border-[#B45309] text-[#B45309]"
@@ -536,13 +990,26 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           <div className="flex items-center gap-2 pb-1.5">
             <button
               type="button"
+              onClick={() => setInspectorOpen((v) => !v)}
+              title="Toggle Full Style Inspector"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                inspectorOpen
+                  ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                  : "border-[#E6DEDE] bg-white text-[#57534E] hover:border-[#B45309] hover:text-[#B45309]"
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Style</span>
+            </button>
+            <button
+              type="button"
               disabled={importingSlide}
               onClick={() => slideImportInputRef.current?.click()}
               title="Import PPTX, ODP, PDF, Markdown, or TXT presentation"
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#F4D5A6] bg-[#FEF7EC] px-2.5 py-1 text-xs font-semibold text-[#78350F] hover:border-[#B45309] hover:bg-[#FDEBC8] disabled:opacity-50"
             >
               <Upload className="h-3.5 w-3.5 text-[#B45309]" />
-              <span>{importingSlide ? t("suite.importing") : t("common.import")}</span>
+              <span className="hidden sm:inline">{importingSlide ? t("suite.importing") : t("common.import")}</span>
             </button>
             {onOpenManual && (
               <button
@@ -560,7 +1027,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               onClick={() => handleExportPdf(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B81D24]"
             >
-              <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" /> {t("editor.openInPdf")}
+              <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
+              <span className="hidden md:inline">{t("editor.openInPdf")}</span>
             </button>
             <button
               type="button"
@@ -608,30 +1076,20 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               <div className="mx-1 h-5 w-px bg-[#E6DEDE]" />
               <select
                 defaultValue=""
-                aria-label="Load slide template"
+                aria-label="New deck from style template"
                 onChange={(e) => {
-                  const chosen = SLIDE_TEMPLATES.find((t) => t.id === e.target.value);
+                  const val = e.target.value;
                   e.target.value = "";
-                  if (!chosen) return;
-                  onChange(structuredClone(chosen.data));
-                  onRename(chosen.name);
-                  setActiveIndex(0);
-                  setSelectedElId(null);
-                  flash(
-                    `Loaded "${chosen.name}" (${chosen.data.slides.length} ${
-                      chosen.data.slides.length === 1 ? "slide" : "slides"
-                    })`
-                  );
+                  if (val) handleApplyStyleTemplate(val, true);
                 }}
                 className="max-w-[240px] rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 text-[11px] font-semibold text-[#292524] outline-none hover:border-[#B45309] focus:border-[#B45309]"
               >
                 <option value="" disabled>
-                  Load Template (1–10 slides)...
+                  New From Style Template...
                 </option>
-                {SLIDE_TEMPLATES.map((tpl) => (
+                {STYLE_TEMPLATES.map((tpl) => (
                   <option key={tpl.id} value={tpl.id}>
-                    {tpl.name} ({tpl.data.slides.length}{" "}
-                    {tpl.data.slides.length === 1 ? "slide" : "slides"})
+                    {tpl.name} ({tpl.category})
                   </option>
                 ))}
               </select>
@@ -658,7 +1116,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               <button
                 type="button"
                 onClick={() => handleAddSlide("title-content")}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#FEF7EC] border border-[#F4D5A6] px-2.5 py-1 font-semibold text-[#78350F] hover:bg-[#FDEBC8]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#F4D5A6] bg-[#FEF7EC] px-2.5 py-1 font-semibold text-[#78350F] hover:bg-[#FDEBC8]"
               >
                 <Plus className="h-3.5 w-3.5" /> {t("editor.newSlide")}
               </button>
@@ -678,13 +1136,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                 <option value="title">Title Cover</option>
                 <option value="title-content">Title &amp; Content</option>
                 <option value="two-column">Two Column Cards</option>
-                <option value="section">Crimson Section Break</option>
+                <option value="section">Section Break</option>
                 <option value="blank">Blank Canvas</option>
               </select>
               <button
                 type="button"
                 onClick={handleDuplicateSlide}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 font-semibold hover:border-[#B81D24]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 font-semibold hover:border-[#B45309]"
               >
                 <CopyPlus className="h-3.5 w-3.5" /> {t("common.duplicate")}
               </button>
@@ -695,9 +1153,9 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   {selectedEl.type === "text" && (
                     <>
                       <FontFamilySelect
-                        value={selectedEl.fontFamily || "Inter"}
+                        value={selectedEl.fontFamily || effectiveDeckStyle.bodyFont}
                         onChange={(fontFamily) => updateElement(selectedEl.id, { fontFamily })}
-                        className="max-w-[144px]"
+                        className="max-w-[140px]"
                       />
                       <FontSizeControl
                         value={selectedEl.fontSize || 20}
@@ -708,70 +1166,176 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                       />
                       <button
                         type="button"
+                        title="Bold"
                         onClick={() =>
                           updateElement(selectedEl.id, {
                             fontWeight: selectedEl.fontWeight === "bold" ? "normal" : "bold",
                           })
                         }
-                        className={`rounded px-2 py-1 font-bold ${
-                          selectedEl.fontWeight === "bold"
-                            ? "bg-[#B81D24] text-white"
-                            : "bg-[#FAF8F8] text-[#1C1917]"
+                        className={`rounded p-1.5 ${
+                          selectedEl.fontWeight === "bold" || selectedEl.fontWeight === "extrabold"
+                            ? "bg-[#B45309] text-white"
+                            : "bg-[#FAF8F8] text-[#1C1917] hover:bg-[#F2ECEC]"
                         }`}
                       >
-                        B
+                        <Bold className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
+                        title="Italic"
+                        onClick={() =>
+                          updateElement(selectedEl.id, { italic: !selectedEl.italic })
+                        }
+                        className={`rounded p-1.5 ${
+                          selectedEl.italic
+                            ? "bg-[#B45309] text-white"
+                            : "bg-[#FAF8F8] text-[#1C1917] hover:bg-[#F2ECEC]"
+                        }`}
+                      >
+                        <Italic className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Underline"
+                        onClick={() =>
+                          updateElement(selectedEl.id, { underline: !selectedEl.underline })
+                        }
+                        className={`rounded p-1.5 ${
+                          selectedEl.underline
+                            ? "bg-[#B45309] text-white"
+                            : "bg-[#FAF8F8] text-[#1C1917] hover:bg-[#F2ECEC]"
+                        }`}
+                      >
+                        <Underline className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Strikethrough"
+                        onClick={() =>
+                          updateElement(selectedEl.id, {
+                            strikethrough: !selectedEl.strikethrough,
+                          })
+                        }
+                        className={`rounded p-1.5 ${
+                          selectedEl.strikethrough
+                            ? "bg-[#B45309] text-white"
+                            : "bg-[#FAF8F8] text-[#1C1917] hover:bg-[#F2ECEC]"
+                        }`}
+                      >
+                        <Strikethrough className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Align Left"
                         onClick={() => updateElement(selectedEl.id, { align: "left" })}
-                        className="rounded p-1 hover:bg-[#F5F0F0]"
+                        className={`rounded p-1 ${
+                          (selectedEl.align || "left") === "left"
+                            ? "bg-[#FEF7EC] text-[#B45309]"
+                            : "hover:bg-[#F5F0F0]"
+                        }`}
                       >
                         <AlignLeft className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
+                        title="Align Center"
                         onClick={() => updateElement(selectedEl.id, { align: "center" })}
-                        className="rounded p-1 hover:bg-[#F5F0F0]"
+                        className={`rounded p-1 ${
+                          selectedEl.align === "center"
+                            ? "bg-[#FEF7EC] text-[#B45309]"
+                            : "hover:bg-[#F5F0F0]"
+                        }`}
                       >
                         <AlignCenter className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
+                        title="Align Right"
                         onClick={() => updateElement(selectedEl.id, { align: "right" })}
-                        className="rounded p-1 hover:bg-[#F5F0F0]"
+                        className={`rounded p-1 ${
+                          selectedEl.align === "right"
+                            ? "bg-[#FEF7EC] text-[#B45309]"
+                            : "hover:bg-[#F5F0F0]"
+                        }`}
                       >
                         <AlignRight className="h-3.5 w-3.5" />
                       </button>
                       <ColorSwatchPicker
                         label="Text"
                         options={SLIDE_TEXT_SWATCHES}
-                        value={selectedEl.color || "#1C1917"}
+                        value={selectedEl.color || effectiveDeckStyle.textColor}
                         onChange={(c) => updateElement(selectedEl.id, { color: c })}
                         size="sm"
+                        showActiveLabel={false}
+                      />
+                      <ColorSwatchPicker
+                        label="Box"
+                        options={SLIDE_FILL_SWATCHES}
+                        value={selectedEl.fill || ""}
+                        onChange={(c) => updateElement(selectedEl.id, { fill: c || undefined })}
+                        size="sm"
+                        showActiveLabel={false}
                       />
                     </>
                   )}
+
                   {selectedEl.type === "shape" && (
+                    <>
+                      <ColorSwatchPicker
+                        label="Fill"
+                        options={SLIDE_FILL_SWATCHES}
+                        value={selectedEl.fill || ""}
+                        onChange={(c) => updateElement(selectedEl.id, { fill: c || undefined })}
+                        size="sm"
+                        showActiveLabel={false}
+                      />
+                      <ColorSwatchPicker
+                        label="Border"
+                        options={SLIDE_STROKE_SWATCHES}
+                        value={selectedEl.stroke || ""}
+                        onChange={(c) =>
+                          updateElement(selectedEl.id, {
+                            stroke: c || undefined,
+                            strokeWidth: c ? selectedEl.strokeWidth || 2 : 0,
+                          })
+                        }
+                        size="sm"
+                        showActiveLabel={false}
+                      />
+                    </>
+                  )}
+
+                  {selectedEl.type === "image" && (
                     <ColorSwatchPicker
-                      label="Fill"
-                      options={SLIDE_SHAPE_SWATCHES}
-                      value={selectedEl.fill || "#FDF2F2"}
-                      onChange={(c) => updateElement(selectedEl.id, { fill: c })}
+                      label="Frame"
+                      options={SLIDE_STROKE_SWATCHES}
+                      value={selectedEl.stroke || ""}
+                      onChange={(c) =>
+                        updateElement(selectedEl.id, {
+                          stroke: c || undefined,
+                          strokeWidth: c ? selectedEl.strokeWidth || 2 : 0,
+                        })
+                      }
                       size="sm"
+                      showActiveLabel={false}
                     />
                   )}
+
                   <button
                     type="button"
-                    onClick={() => {
-                      updateCurrentSlide((s) => ({
-                        ...s,
-                        elements: s.elements.filter((el) => el.id !== selectedEl.id),
-                      }));
-                      setSelectedElId(null);
-                    }}
+                    title="Duplicate element (Ctrl+D)"
+                    onClick={() => duplicateElement(selectedEl)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E6DEDE] bg-white px-2 py-1 font-semibold text-[#292524] hover:border-[#B45309]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete element"
+                    onClick={() => deleteElement(selectedEl.id)}
                     className="inline-flex items-center gap-1 rounded-lg border border-[#F3C6C8] bg-[#FDF2F2] px-2 py-1 font-semibold text-[#B81D24]"
                   >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete Item
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </>
               )}
@@ -788,13 +1352,15 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                     type: "text",
                     x: 15,
                     y: 30,
-                    w: 50,
+                    w: 52,
                     h: 18,
                     content: "",
+                    placeholder: "",
+                    fontFamily: effectiveDeckStyle.bodyFont,
                     fontSize: 22,
                     fontWeight: "semibold",
                     align: "left",
-                    color: "#1C1917",
+                    color: effectiveDeckStyle.textColor,
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
@@ -807,18 +1373,63 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   insertElement({
                     id: uid("el"),
                     type: "shape",
+                    shapeKind: "rect",
+                    x: 18,
+                    y: 25,
+                    w: 28,
+                    h: 26,
+                    fill: effectiveDeckStyle.surfaceBg,
+                    stroke: effectiveDeckStyle.surfaceBorder,
+                    strokeWidth: 1.5,
+                    borderRadius: 0,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
+              >
+                <Square className="h-3.5 w-3.5 text-[#B45309]" /> Rectangle
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertElement({
+                    id: uid("el"),
+                    type: "shape",
                     shapeKind: "rounded",
                     x: 20,
                     y: 25,
-                    w: 32,
-                    h: 30,
-                    fill: "#FDF2F2",
-                    stroke: "#F3C6C8",
+                    w: 34,
+                    h: 32,
+                    fill: effectiveDeckStyle.surfaceBg,
+                    stroke: effectiveDeckStyle.surfaceBorder,
+                    strokeWidth: 1.5,
+                    borderRadius: effectiveDeckStyle.borderRadius,
+                    shadow: "sm",
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B81D24]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
               >
-                <Square className="h-3.5 w-3.5 text-[#B81D24]" /> Card Shape
+                <Square className="h-3.5 w-3.5 rounded text-[#B45309]" /> Card
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertElement({
+                    id: uid("el"),
+                    type: "shape",
+                    shapeKind: "callout",
+                    x: 18,
+                    y: 30,
+                    w: 44,
+                    h: 22,
+                    fill: effectiveDeckStyle.surfaceBg,
+                    stroke: effectiveDeckStyle.accentColor,
+                    strokeWidth: 1,
+                    borderRadius: effectiveDeckStyle.borderRadius,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#B45309]" /> Callout
               </button>
               <button
                 type="button"
@@ -827,16 +1438,56 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                     id: uid("el"),
                     type: "shape",
                     shapeKind: "circle",
-                    x: 35,
+                    x: 36,
                     y: 28,
                     w: 18,
                     h: 32,
-                    fill: "#B81D24",
+                    fill: effectiveDeckStyle.accentColor,
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B81D24]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
               >
-                <Circle className="h-3.5 w-3.5 text-[#B81D24]" /> Circle
+                <Circle className="h-3.5 w-3.5 text-[#B45309]" /> Circle
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertElement({
+                    id: uid("el"),
+                    type: "shape",
+                    shapeKind: "triangle",
+                    x: 36,
+                    y: 26,
+                    w: 20,
+                    h: 34,
+                    fill: effectiveDeckStyle.accentColor,
+                    stroke: effectiveDeckStyle.secondaryAccent,
+                    strokeWidth: 2,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
+              >
+                <Triangle className="h-3.5 w-3.5 text-[#B45309]" /> Triangle
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertElement({
+                    id: uid("el"),
+                    type: "shape",
+                    shapeKind: "diamond",
+                    x: 36,
+                    y: 26,
+                    w: 20,
+                    h: 34,
+                    fill: effectiveDeckStyle.secondaryAccent,
+                    stroke: effectiveDeckStyle.accentColor,
+                    strokeWidth: 2,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
+              >
+                <Diamond className="h-3.5 w-3.5 text-[#B45309]" /> Diamond
               </button>
               <button
                 type="button"
@@ -847,108 +1498,61 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                     shapeKind: "line",
                     x: 10,
                     y: 50,
-                    w: 30,
+                    w: 32,
                     h: 1,
-                    fill: "#B81D24",
+                    fill: effectiveDeckStyle.accentColor,
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B81D24]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
               >
-                <Minus className="h-3.5 w-3.5 text-[#B81D24]" /> Accent Line
+                <Minus className="h-3.5 w-3.5 text-[#B45309]" /> Line
               </button>
               <button
                 type="button"
                 onClick={() => imgInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B81D24]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 font-semibold hover:border-[#B45309]"
               >
-                <ImageIcon className="h-3.5 w-3.5 text-[#B81D24]" /> Image
+                <ImageIcon className="h-3.5 w-3.5 text-[#B45309]" /> Image
               </button>
             </>
           )}
 
           {ribbonTab === "design" && (
             <>
-              <span className="font-semibold text-[#78716C]">Deck Theme:</span>
-              {SLIDE_THEMES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => applyTheme(t.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
-                    data.theme === t.id
-                      ? "border-[#B81D24] bg-[#FDF2F2] text-[#96161C]"
-                      : "border-[#E6DEDE] bg-white text-[#292524]"
-                  }`}
-                >
-                  <span
-                    className="h-3 w-3 rounded-full border border-black/15"
-                    style={{ backgroundColor: t.bg }}
-                  />
-                  {t.name}
-                </button>
-              ))}
-              <div className="mx-1 h-5 w-px bg-[#E6DEDE]" />
-              <ColorSwatchPicker
-                label="Slide Fill"
-                options={SLIDE_BG_SWATCHES}
-                value={currentSlide?.background || "#FFFFFF"}
-                onChange={(bg) => updateCurrentSlide((s) => ({ ...s, background: bg }))}
-                size="sm"
-              />
-              <label className="ml-2 inline-flex cursor-pointer items-center gap-1.5 font-medium">
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentSlide?.accentBar)}
-                  onChange={(e) =>
-                    updateCurrentSlide((s) => ({ ...s, accentBar: e.target.checked }))
-                  }
-                  className="accent-[#B81D24]"
-                />
-                Top Crimson Accent Bar
-              </label>
+              <span className="font-semibold text-[#78716C]">Style Template:</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STYLE_TEMPLATES.map((tpl) => {
+                  const active = data.templateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleApplyStyleTemplate(tpl.id, false)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                          : "border-[#E6DEDE] bg-white text-[#292524] hover:border-[#B45309]"
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full border border-black/15"
+                        style={{
+                          background: `linear-gradient(135deg, ${tpl.pageBg} 50%, ${tpl.accentColor} 50%)`,
+                        }}
+                      />
+                      {tpl.name}
+                    </button>
+                  );
+                })}
+              </div>
               <div className="mx-1 h-5 w-px bg-[#E6DEDE]" />
               <button
                 type="button"
-                onClick={() => {
-                  onChange(createBlankSlideDeckData());
-                  onRename("Untitled Presentation");
-                  setActiveIndex(0);
-                  setSelectedElId(null);
-                  flash("Started a blank presentation");
-                }}
-                className="rounded-lg border border-[#F4D5A6] bg-[#FEF7EC] px-2 py-1 text-[11px] font-semibold text-[#78350F] hover:border-[#B45309]"
+                onClick={handleApplyCurrentSlideStyleToAll}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#B45309] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#92400E]"
               >
-                Blank Deck
+                <Paintbrush className="h-3 w-3" /> Apply Slide Style to All
               </button>
-              <select
-                defaultValue=""
-                aria-label="Load slide template"
-                onChange={(e) => {
-                  const chosen = SLIDE_TEMPLATES.find((t) => t.id === e.target.value);
-                  e.target.value = "";
-                  if (!chosen) return;
-                  onChange(structuredClone(chosen.data));
-                  onRename(chosen.name);
-                  setActiveIndex(0);
-                  setSelectedElId(null);
-                  flash(
-                    `Loaded "${chosen.name}" (${chosen.data.slides.length} ${
-                      chosen.data.slides.length === 1 ? "slide" : "slides"
-                    })`
-                  );
-                }}
-                className="max-w-[230px] rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 text-[11px] font-semibold text-[#292524] outline-none hover:border-[#B45309] focus:border-[#B45309]"
-              >
-                <option value="" disabled>
-                  Load Template (1–10 slides)...
-                </option>
-                {SLIDE_TEMPLATES.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.name} ({tpl.data.slides.length}{" "}
-                    {tpl.data.slides.length === 1 ? "slide" : "slides"})
-                  </option>
-                ))}
-              </select>
             </>
           )}
 
@@ -962,19 +1566,31 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   onClick={() => updateCurrentSlide((s) => ({ ...s, transition: tr }))}
                   className={`rounded-lg border px-3 py-1 font-semibold capitalize ${
                     currentSlide?.transition === tr
-                      ? "border-[#B81D24] bg-[#FDF2F2] text-[#96161C]"
+                      ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
                       : "border-[#E6DEDE] bg-white text-[#292524]"
                   }`}
                 >
                   {tr}
                 </button>
               ))}
+              <div className="mx-1 h-5 w-px bg-[#E6DEDE]" />
+              <button
+                type="button"
+                onClick={() => {
+                  const tr = currentSlide?.transition || "fade";
+                  updateDeck(data.slides.map((s) => ({ ...s, transition: tr })));
+                  flash(`Applied "${tr}" transition to all slides`);
+                }}
+                className="rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 font-semibold text-[#292524] hover:border-[#B45309]"
+              >
+                Apply to All Slides
+              </button>
             </>
           )}
         </div>
       </div>
 
-      {/* Main Studio: Left Filmstrip + Center Stage + Bottom Notes (Supports Drag & Drop Import) */}
+      {/* Main Studio: Left Filmstrip + Center Stage + Right Style Inspector */}
       <div
         className="relative flex min-h-0 flex-1 overflow-hidden"
         onDragOver={(e) => {
@@ -1010,8 +1626,9 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             </div>
           </div>
         )}
+
         {/* Slide Filmstrip */}
-        <aside className="flex w-52 shrink-0 flex-col border-r border-[#E6DEDE] bg-white">
+        <aside className="flex w-48 shrink-0 flex-col border-r border-[#E6DEDE] bg-white">
           <div className="flex items-center justify-between border-b border-[#F0EAEA] px-3 py-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
               {t("suite.slides")} ({data.slides.length})
@@ -1019,13 +1636,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             <button
               type="button"
               onClick={() => handleAddSlide("title-content")}
-              className="rounded-md bg-[#FDF2F2] p-1 text-[#B81D24] hover:bg-[#FAE3E4]"
+              className="rounded-md bg-[#FEF7EC] p-1 text-[#B45309] hover:bg-[#FDEBC8]"
               title="Add slide"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+          <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {data.slides.map((slide, idx) => {
               const active = idx === safeIdx;
               return (
@@ -1037,16 +1654,16 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   }}
                   className={`cursor-pointer rounded-xl border p-2 transition ${
                     active
-                      ? "border-[#B81D24] bg-[#FDF2F2]"
+                      ? "border-[#B45309] bg-[#FEF7EC]"
                       : "border-[#EAE2E2] bg-[#FAF8F8] hover:border-[#D4C8C8]"
                   }`}
                 >
                   <div
                     dir="ltr"
                     className="relative aspect-video w-full overflow-hidden rounded-md border border-[#E2DADA] shadow-2xs"
-                    style={{ backgroundColor: slide.background }}
+                    style={getSlideContainerStyle(slide, 0.22)}
                   >
-                    {slide.accentBar && <div className="absolute inset-x-0 top-0 h-1 bg-[#B81D24]" />}
+                    {renderSlideSurfaceChrome(slide, 0.25)}
                     {slide.elements.map((el) => (
                       <div
                         key={el.id}
@@ -1056,6 +1673,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                           top: `${el.y}%`,
                           width: `${el.w}%`,
                           height: `${el.h}%`,
+                          opacity: el.opacity ?? 1,
+                          transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
                         }}
                       >
                         {renderElementStatic(el, 0.2, true)}
@@ -1063,7 +1682,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                     ))}
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                    <span className={`font-bold ${active ? "text-[#96161C]" : "text-[#57534E]"}`}>
+                    <span className={`font-bold ${active ? "text-[#92400E]" : "text-[#57534E]"}`}>
                       {idx + 1}. {slide.layout}
                     </span>
                     {active && (
@@ -1126,15 +1745,18 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   if (e.target === stageRef.current) setSelectedElId(null);
                 }}
                 className="relative aspect-video w-full max-w-[920px] overflow-hidden rounded-lg shadow-xl ring-1 ring-[#DDD4D4]"
-                style={{ backgroundColor: currentSlide.background }}
+                style={getSlideContainerStyle(currentSlide, 1)}
               >
-                {currentSlide.accentBar && (
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-2 bg-[#B81D24]" />
-                )}
+                {renderSlideSurfaceChrome(currentSlide, 1)}
 
                 {currentSlide.elements.map((el) => {
                   const selected = el.id === selectedElId;
                   const isEmptyText = el.type === "text" && !(el.content || "").trim();
+                  const hasTextBoxStyle =
+                    el.type === "text" &&
+                    Boolean(el.fill || el.stroke || (el.shadow && el.shadow !== "none"));
+                  const darkCanvas = isDarkHex(currentSlide.background);
+
                   return (
                     <div
                       key={el.id}
@@ -1152,43 +1774,85 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                           origH: el.h,
                         });
                       }}
-                      className={`group absolute rounded-md transition-colors ${
+                      className={`group absolute transition-shadow ${
                         selected
-                          ? "ring-2 ring-[#B45309] z-20"
-                          : isEmptyText
-                          ? "border border-dashed border-[#D4C8C8] hover:border-[#B45309] z-10"
-                          : "hover:ring-1 hover:ring-[#B45309]/40 z-10"
+                          ? "z-20 ring-2 ring-[#B45309]"
+                          : isEmptyText && !hasTextBoxStyle
+                          ? `z-10 border border-dashed ${
+                              darkCanvas
+                                ? "border-white/20 hover:border-[#F59E0B]"
+                                : "border-[#CBD5E1] hover:border-[#B45309]"
+                            }`
+                          : "z-10 hover:ring-1 hover:ring-[#B45309]/50"
                       }`}
                       style={{
                         left: `${el.x}%`,
                         top: `${el.y}%`,
                         width: `${el.w}%`,
                         height: `${el.h}%`,
+                        opacity: el.opacity ?? 1,
+                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                        borderRadius: `${el.borderRadius ?? 6}px`,
                       }}
                     >
                       {el.type === "text" ? (
-                        <textarea
-                          value={el.content || ""}
-                          placeholder={el.placeholder || "Click to add text..."}
-                          onMouseDown={(e) => {
-                            if (selected) e.stopPropagation();
-                          }}
-                          onFocus={() => setSelectedElId(el.id)}
-                          onChange={(e) => updateElement(el.id, { content: e.target.value })}
-                          className="h-full w-full resize-none bg-transparent px-2 py-1 leading-snug outline-none placeholder:text-[#A8A29E]"
+                        <div
+                          onClick={() => textareaRefs.current[el.id]?.focus()}
+                          className="flex h-full w-full flex-col overflow-hidden"
                           style={{
-                            fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
-                            fontSize: `${el.fontSize || 20}px`,
-                            fontWeight:
-                              el.fontWeight === "bold"
-                                ? 700
-                                : el.fontWeight === "semibold"
-                                ? 600
-                                : 400,
-                            textAlign: el.align || "left",
-                            color: el.color || "#1C1917",
+                            ...buildElementFillStyle(el),
+                            border: buildBorderCss(
+                              el.stroke,
+                              el.strokeWidth ?? (el.stroke ? 1.5 : 0),
+                              el.strokeStyle,
+                              1
+                            ),
+                            borderRadius: `${el.borderRadius ?? 4}px`,
+                            padding: `${el.padding ?? (hasTextBoxStyle ? 10 : 4)}px`,
+                            boxShadow: getShadowCss(el.shadow, 1),
+                            justifyContent:
+                              el.verticalAlign === "middle"
+                                ? "center"
+                                : el.verticalAlign === "bottom"
+                                ? "flex-end"
+                                : "flex-start",
                           }}
-                        />
+                        >
+                          <textarea
+                            ref={(node) => {
+                              textareaRefs.current[el.id] = node;
+                            }}
+                            value={el.content || ""}
+                            placeholder={el.placeholder || ""}
+                            rows={
+                              el.verticalAlign === "middle" || el.verticalAlign === "bottom"
+                                ? Math.max(1, (el.content || "").split("\n").length)
+                                : undefined
+                            }
+                            onMouseDown={(e) => {
+                              if (selected) e.stopPropagation();
+                            }}
+                            onFocus={() => setSelectedElId(el.id)}
+                            onChange={(e) => updateElement(el.id, { content: e.target.value })}
+                            className={`w-full resize-none bg-transparent outline-none ${
+                              el.verticalAlign === "middle" || el.verticalAlign === "bottom"
+                                ? "max-h-full"
+                                : "h-full"
+                            }`}
+                            style={{
+                              fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
+                              fontSize: `${el.fontSize || 20}px`,
+                              fontWeight: getFontWeightNumber(el.fontWeight),
+                              fontStyle: el.italic ? "italic" : "normal",
+                              textDecoration: buildElementTextDecoration(el),
+                              textTransform: el.textTransform || "none",
+                              textAlign: el.align || "left",
+                              lineHeight: el.lineHeight ?? 1.3,
+                              letterSpacing: el.letterSpacing ? `${el.letterSpacing}em` : undefined,
+                              color: el.color || effectiveDeckStyle.textColor,
+                            }}
+                          />
+                        </div>
                       ) : (
                         renderElementStatic(el, 1)
                       )}
@@ -1208,7 +1872,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                               origH: el.h,
                             });
                           }}
-                          className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-white bg-[#B81D24] shadow"
+                          className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-white bg-[#B45309] shadow"
                           title="Drag to resize"
                         />
                       )}
@@ -1224,7 +1888,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
               <span>Speaker Notes · Slide {safeIdx + 1}</span>
               {statusNotice && (
-                <span className="rounded-full bg-[#FDF2F2] px-2.5 py-0.5 normal-case font-semibold text-[#96161C]">
+                <span className="rounded-full bg-[#FEF7EC] px-2.5 py-0.5 normal-case font-semibold text-[#92400E]">
                   {statusNotice}
                 </span>
               )}
@@ -1238,6 +1902,964 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             />
           </div>
         </div>
+
+        {/* Full Style Inspector Right Panel */}
+        {inspectorOpen && currentSlide && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-[#E6DEDE] bg-white text-xs">
+            {/* Inspector Mode Tabs */}
+            <div className="flex items-center border-b border-[#EFEAEA] bg-[#FAF8F8] p-1.5">
+              <button
+                type="button"
+                onClick={() => setInspectorTab("element")}
+                className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold transition ${
+                  inspectorTab === "element"
+                    ? "bg-white text-[#B45309] shadow-2xs ring-1 ring-[#E6DEDE]"
+                    : "text-[#78716C] hover:text-[#1C1917]"
+                }`}
+              >
+                {selectedEl ? `Element (${selectedEl.type})` : "Element"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("slide")}
+                className={`flex-1 rounded-lg py-1.5 text-[11px] font-bold transition ${
+                  inspectorTab === "slide"
+                    ? "bg-white text-[#B45309] shadow-2xs ring-1 ring-[#E6DEDE]"
+                    : "text-[#78716C] hover:text-[#1C1917]"
+                }`}
+              >
+                Slide &amp; Deck
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
+              {inspectorTab === "element" ? (
+                !selectedEl ? (
+                  <div className="rounded-xl border border-dashed border-[#DFD6D6] bg-[#FAF8F8] p-4 text-center text-[11px] text-[#78716C]">
+                    Click any text box, shape, line, or image on the slide to customize its typography, fill, gradient, borders, corners, shadows, opacity, rotation, and layers.
+                  </div>
+                ) : (
+                  <>
+                    {/* Shape Kind or Image Fit */}
+                    {selectedEl.type === "shape" && (
+                      <section className="space-y-2">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                          Shape Geometry
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {SHAPE_KIND_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => updateElement(selectedEl.id, { shapeKind: opt.id })}
+                              className={`rounded-md border px-1.5 py-1 text-[10.5px] font-semibold transition ${
+                                (selectedEl.shapeKind || "rounded") === opt.id
+                                  ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                  : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E] hover:border-[#B45309]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        {selectedEl.shapeKind !== "line" && (
+                          <div>
+                            <label className="mb-1 block text-[10.5px] font-semibold text-[#57534E]">
+                              Shape Label Text (Optional)
+                            </label>
+                            <input
+                              value={selectedEl.content || ""}
+                              onChange={(e) =>
+                                updateElement(selectedEl.id, { content: e.target.value })
+                              }
+                              placeholder="Optional text inside shape..."
+                              className="w-full rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1.5 text-xs text-[#1C1917] outline-none focus:border-[#B45309] focus:bg-white"
+                            />
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {selectedEl.type === "image" && (
+                      <section className="space-y-2">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                          Image Fit
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(["cover", "contain", "fill"] as const).map((fit) => (
+                            <button
+                              key={fit}
+                              type="button"
+                              onClick={() => updateElement(selectedEl.id, { objectFit: fit })}
+                              className={`rounded-md border py-1 text-[11px] font-semibold capitalize ${
+                                (selectedEl.objectFit || "cover") === fit
+                                  ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                  : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                              }`}
+                            >
+                              {fit}
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Typography (Text elements & labeled shapes) */}
+                    {(selectedEl.type === "text" ||
+                      (selectedEl.type === "shape" && selectedEl.shapeKind !== "line")) && (
+                      <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3 first:border-t-0 first:pt-0">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                          Typography
+                        </div>
+                        <div className="grid grid-cols-1 gap-2">
+                          <FontFamilySelect
+                            value={selectedEl.fontFamily || effectiveDeckStyle.bodyFont}
+                            onChange={(fontFamily) => updateElement(selectedEl.id, { fontFamily })}
+                            className="w-full"
+                          />
+                          <div className="flex items-center gap-2">
+                            <FontSizeControl
+                              value={selectedEl.fontSize || (selectedEl.type === "text" ? 20 : 16)}
+                              onChange={(fontSize) => updateElement(selectedEl.id, { fontSize })}
+                              min={6}
+                              max={100}
+                              compact
+                            />
+                            <select
+                              value={selectedEl.fontWeight || "normal"}
+                              onChange={(e) =>
+                                updateElement(selectedEl.id, {
+                                  fontWeight: e.target.value as SlideElement["fontWeight"],
+                                })
+                              }
+                              className="flex-1 rounded-md border border-[#E6DEDE] bg-[#FAF8F8] px-2 py-1 text-[11px] font-semibold text-[#292524]"
+                            >
+                              <option value="light">Light (300)</option>
+                              <option value="normal">Regular (400)</option>
+                              <option value="medium">Medium (500)</option>
+                              <option value="semibold">SemiBold (600)</option>
+                              <option value="bold">Bold (700)</option>
+                              <option value="extrabold">ExtraBold (800)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Format + Case */}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              {
+                                active: Boolean(selectedEl.italic),
+                                label: "I",
+                                cls: "italic",
+                                onClick: () =>
+                                  updateElement(selectedEl.id, { italic: !selectedEl.italic }),
+                              },
+                              {
+                                active: Boolean(selectedEl.underline),
+                                label: "U",
+                                cls: "underline",
+                                onClick: () =>
+                                  updateElement(selectedEl.id, {
+                                    underline: !selectedEl.underline,
+                                  }),
+                              },
+                              {
+                                active: Boolean(selectedEl.strikethrough),
+                                label: "S",
+                                cls: "line-through",
+                                onClick: () =>
+                                  updateElement(selectedEl.id, {
+                                    strikethrough: !selectedEl.strikethrough,
+                                  }),
+                              },
+                            ] as const
+                          ).map((btn) => (
+                            <button
+                              key={btn.label}
+                              type="button"
+                              onClick={btn.onClick}
+                              className={`h-7 w-7 rounded-md border font-bold ${btn.cls} ${
+                                btn.active
+                                  ? "border-[#B45309] bg-[#B45309] text-white"
+                                  : "border-[#E6DEDE] bg-[#FAF8F8] text-[#1C1917]"
+                              }`}
+                            >
+                              {btn.label}
+                            </button>
+                          ))}
+                          <div className="mx-0.5 h-5 w-px bg-[#E6DEDE]" />
+                          {(
+                            [
+                              { id: "none", label: "Aa" },
+                              { id: "uppercase", label: "AA" },
+                              { id: "lowercase", label: "aa" },
+                              { id: "capitalize", label: "Ab" },
+                            ] as const
+                          ).map((tc) => (
+                            <button
+                              key={tc.id}
+                              type="button"
+                              onClick={() => updateElement(selectedEl.id, { textTransform: tc.id })}
+                              className={`rounded-md border px-2 py-1 text-[10.5px] font-semibold ${
+                                (selectedEl.textTransform || "none") === tc.id
+                                  ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                  : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                              }`}
+                            >
+                              {tc.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Horizontal & Vertical Alignment */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] p-0.5">
+                            {(["left", "center", "right"] as const).map((al) => (
+                              <button
+                                key={al}
+                                type="button"
+                                onClick={() => updateElement(selectedEl.id, { align: al })}
+                                className={`flex-1 rounded-md py-1 text-[10.5px] font-semibold capitalize ${
+                                  (selectedEl.align || "left") === al
+                                    ? "bg-white text-[#B45309] shadow-2xs"
+                                    : "text-[#78716C]"
+                                }`}
+                              >
+                                {al}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] p-0.5">
+                            {(["top", "middle", "bottom"] as const).map((va) => (
+                              <button
+                                key={va}
+                                type="button"
+                                onClick={() => updateElement(selectedEl.id, { verticalAlign: va })}
+                                className={`flex-1 rounded-md py-1 text-[10.5px] font-semibold capitalize ${
+                                  (selectedEl.verticalAlign ||
+                                    (selectedEl.type === "shape" ? "middle" : "top")) === va
+                                    ? "bg-white text-[#B45309] shadow-2xs"
+                                    : "text-[#78716C]"
+                                }`}
+                              >
+                                {va === "middle" ? "Mid" : va}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <ColorSwatchPicker
+                          label="Text Color"
+                          options={SLIDE_TEXT_SWATCHES}
+                          value={selectedEl.color || effectiveDeckStyle.textColor}
+                          onChange={(c) => updateElement(selectedEl.id, { color: c })}
+                          size="sm"
+                        />
+
+                        {/* Line Height & Letter Spacing */}
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <label className="space-y-1">
+                            <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                              <span>Line Height</span>
+                              <span className="font-mono-code">
+                                {(selectedEl.lineHeight ?? 1.3).toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.9}
+                              max={2.2}
+                              step={0.05}
+                              value={selectedEl.lineHeight ?? 1.3}
+                              onChange={(e) =>
+                                updateElement(selectedEl.id, {
+                                  lineHeight: parseFloat(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[#B45309]"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                              <span>Spacing</span>
+                              <span className="font-mono-code">
+                                {(selectedEl.letterSpacing ?? 0).toFixed(2)}em
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-0.04}
+                              max={0.24}
+                              step={0.01}
+                              value={selectedEl.letterSpacing ?? 0}
+                              onChange={(e) =>
+                                updateElement(selectedEl.id, {
+                                  letterSpacing: parseFloat(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[#B45309]"
+                            />
+                          </label>
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Fill & Gradient (Text Boxes & Shapes) */}
+                    {selectedEl.type !== "image" && (
+                      <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                            Fill &amp; Background
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateElement(selectedEl.id, {
+                                fillEnd: selectedEl.fillEnd
+                                  ? undefined
+                                  : effectiveDeckStyle.secondaryAccent,
+                                fill: selectedEl.fill || effectiveDeckStyle.accentColor,
+                                fillAngle: selectedEl.fillAngle ?? 135,
+                              })
+                            }
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                              selectedEl.fillEnd
+                                ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                            }`}
+                          >
+                            {selectedEl.fillEnd ? "Gradient On" : "+ Gradient"}
+                          </button>
+                        </div>
+                        <ColorSwatchPicker
+                          label="Fill"
+                          options={SLIDE_FILL_SWATCHES}
+                          value={selectedEl.fill || ""}
+                          onChange={(c) =>
+                            updateElement(selectedEl.id, {
+                              fill: c || undefined,
+                              fillEnd: c ? selectedEl.fillEnd : undefined,
+                            })
+                          }
+                          size="sm"
+                        />
+                        {selectedEl.fillEnd && (
+                          <div className="space-y-2 rounded-lg border border-[#EFEAEA] bg-[#FAF8F8] p-2">
+                            <ColorSwatchPicker
+                              label="End"
+                              options={SLIDE_ACCENT_SWATCHES}
+                              value={selectedEl.fillEnd}
+                              onChange={(c) => updateElement(selectedEl.id, { fillEnd: c })}
+                              size="sm"
+                            />
+                            <label className="block space-y-1">
+                              <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                                <span>Gradient Angle</span>
+                                <span className="font-mono-code">
+                                  {selectedEl.fillAngle ?? 135}°
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={360}
+                                step={15}
+                                value={selectedEl.fillAngle ?? 135}
+                                onChange={(e) =>
+                                  updateElement(selectedEl.id, {
+                                    fillAngle: parseInt(e.target.value, 10),
+                                  })
+                                }
+                                className="w-full accent-[#B45309]"
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {/* Border, Corners & Padding */}
+                    <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                        Border, Radius &amp; Padding
+                      </div>
+                      <ColorSwatchPicker
+                        label="Border"
+                        options={SLIDE_STROKE_SWATCHES}
+                        value={selectedEl.stroke || ""}
+                        onChange={(c) =>
+                          updateElement(selectedEl.id, {
+                            stroke: c || undefined,
+                            strokeWidth: c ? selectedEl.strokeWidth || 2 : 0,
+                          })
+                        }
+                        size="sm"
+                      />
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Width</span>
+                            <span className="font-mono-code">
+                              {selectedEl.strokeWidth ?? (selectedEl.stroke ? 1.5 : 0)}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={12}
+                            step={0.5}
+                            value={selectedEl.strokeWidth ?? (selectedEl.stroke ? 1.5 : 0)}
+                            onChange={(e) => {
+                              const w = parseFloat(e.target.value);
+                              updateElement(selectedEl.id, {
+                                strokeWidth: w,
+                                stroke:
+                                  w > 0
+                                    ? selectedEl.stroke || effectiveDeckStyle.accentColor
+                                    : selectedEl.stroke,
+                              });
+                            }}
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="text-[10.5px] font-semibold text-[#57534E]">Style</div>
+                          <select
+                            value={selectedEl.strokeStyle || "solid"}
+                            onChange={(e) =>
+                              updateElement(selectedEl.id, {
+                                strokeStyle: e.target.value as BorderLineStyle,
+                              })
+                            }
+                            className="w-full rounded-md border border-[#E6DEDE] bg-[#FAF8F8] px-2 py-1 text-[11px] font-semibold text-[#292524]"
+                          >
+                            {BORDER_STYLE_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Radius</span>
+                            <span className="font-mono-code">{selectedEl.borderRadius ?? 6}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={64}
+                            step={1}
+                            value={selectedEl.borderRadius ?? 6}
+                            onChange={(e) =>
+                              updateElement(selectedEl.id, {
+                                borderRadius: parseInt(e.target.value, 10),
+                              })
+                            }
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                        {selectedEl.type !== "image" && selectedEl.shapeKind !== "line" && (
+                          <label className="space-y-1">
+                            <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                              <span>Padding</span>
+                              <span className="font-mono-code">{selectedEl.padding ?? 8}px</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={32}
+                              step={1}
+                              value={selectedEl.padding ?? 8}
+                              onChange={(e) =>
+                                updateElement(selectedEl.id, {
+                                  padding: parseInt(e.target.value, 10),
+                                })
+                              }
+                              className="w-full accent-[#B45309]"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </section>
+
+                    {/* Effects, Rotation & Layers */}
+                    <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                        Effects, Transform &amp; Layer
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Opacity</span>
+                            <span className="font-mono-code">
+                              {Math.round((selectedEl.opacity ?? 1) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={10}
+                            max={100}
+                            step={5}
+                            value={Math.round((selectedEl.opacity ?? 1) * 100)}
+                            onChange={(e) =>
+                              updateElement(selectedEl.id, {
+                                opacity: parseInt(e.target.value, 10) / 100,
+                              })
+                            }
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Rotate</span>
+                            <button
+                              type="button"
+                              onClick={() => updateElement(selectedEl.id, { rotation: 0 })}
+                              className="inline-flex items-center gap-0.5 font-mono-code text-[#B45309] hover:underline"
+                              title="Reset rotation"
+                            >
+                              {selectedEl.rotation ?? 0}°
+                              {(selectedEl.rotation ?? 0) !== 0 && <RotateCcw className="h-2.5 w-2.5" />}
+                            </button>
+                          </div>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={5}
+                            value={selectedEl.rotation ?? 0}
+                            onChange={(e) =>
+                              updateElement(selectedEl.id, {
+                                rotation: parseInt(e.target.value, 10),
+                              })
+                            }
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                      </div>
+
+                      <div>
+                        <div className="mb-1 text-[10.5px] font-semibold text-[#57534E]">Shadow</div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {SHADOW_OPTIONS.map((sh) => (
+                            <button
+                              key={sh.id}
+                              type="button"
+                              onClick={() =>
+                                updateElement(selectedEl.id, {
+                                  shadow: sh.id as ElementShadowPreset,
+                                })
+                              }
+                              className={`rounded-md border py-1 text-[10.5px] font-semibold ${
+                                (selectedEl.shadow || "none") === sh.id
+                                  ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                  : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                              }`}
+                            >
+                              {sh.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Exact Position & Size */}
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { key: "x", label: "X%" },
+                            { key: "y", label: "Y%" },
+                            { key: "w", label: "W%" },
+                            { key: "h", label: "H%" },
+                          ] as const
+                        ).map((dim) => (
+                          <label key={dim.key} className="space-y-0.5">
+                            <span className="block text-[9.5px] font-bold text-[#78716C]">
+                              {dim.label}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={Math.round(selectedEl[dim.key])}
+                              onChange={(e) => {
+                                const num = parseFloat(e.target.value);
+                                if (!Number.isNaN(num)) {
+                                  updateElement(selectedEl.id, {
+                                    [dim.key]: Math.max(0, Math.min(100, num)),
+                                  });
+                                }
+                              }}
+                              className="w-full rounded-md border border-[#E6DEDE] bg-[#FAF8F8] px-1.5 py-1 font-mono-code text-[11px] text-[#1C1917] outline-none focus:border-[#B45309]"
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      {/* Layer Order */}
+                      <div>
+                        <div className="mb-1 flex items-center gap-1 text-[10.5px] font-semibold text-[#57534E]">
+                          <Layers className="h-3 w-3" /> Layer Order
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => reorderElement(selectedEl.id, "front")}
+                            title="Bring to Front"
+                            className="inline-flex items-center justify-center rounded-md border border-[#E6DEDE] bg-[#FAF8F8] py-1 text-[#292524] hover:border-[#B45309]"
+                          >
+                            <ArrowUpToLine className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => reorderElement(selectedEl.id, "forward")}
+                            title="Bring Forward"
+                            className="inline-flex items-center justify-center rounded-md border border-[#E6DEDE] bg-[#FAF8F8] py-1 text-[#292524] hover:border-[#B45309]"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => reorderElement(selectedEl.id, "backward")}
+                            title="Send Backward"
+                            className="inline-flex items-center justify-center rounded-md border border-[#E6DEDE] bg-[#FAF8F8] py-1 text-[#292524] hover:border-[#B45309]"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => reorderElement(selectedEl.id, "back")}
+                            title="Send to Back"
+                            className="inline-flex items-center justify-center rounded-md border border-[#E6DEDE] bg-[#FAF8F8] py-1 text-[#292524] hover:border-[#B45309]"
+                          >
+                            <ArrowDownToLine className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => duplicateElement(selectedEl)}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] py-1.5 font-semibold text-[#292524] hover:border-[#B45309]"
+                        >
+                          <Copy className="h-3.5 w-3.5" /> Duplicate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteElement(selectedEl.id)}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#F3C6C8] bg-[#FDF2F2] py-1.5 font-semibold text-[#B81D24] hover:bg-[#FAE3E4]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      </div>
+                    </section>
+                  </>
+                )
+              ) : (
+                /* SLIDE & DECK STYLE TAB */
+                <>
+                  {/* Unified Style Templates */}
+                  <section className="space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                      Style Templates (Applies to All Slides)
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {STYLE_TEMPLATES.map((tpl) => {
+                        const active = data.templateId === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => handleApplyStyleTemplate(tpl.id, false)}
+                            className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition ${
+                              active
+                                ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                : "border-[#EAE2E2] bg-[#FAF8F8] text-[#292524] hover:border-[#B45309]"
+                            }`}
+                          >
+                            <span
+                              className="h-5 w-5 shrink-0 rounded-md border border-black/15"
+                              style={{
+                                background: `linear-gradient(135deg, ${tpl.pageBg} 52%, ${tpl.accentColor} 52%)`,
+                              }}
+                            />
+                            <span className="truncate text-[10.5px] font-bold">{tpl.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Slide Background & Pattern */}
+                  <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                        Slide Background
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCurrentSlide((s) => ({
+                            ...s,
+                            backgroundEnd: s.backgroundEnd
+                              ? undefined
+                              : s.surfaceBg || "#EFF5FC",
+                            backgroundAngle: s.backgroundAngle ?? 135,
+                          }))
+                        }
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                          currentSlide.backgroundEnd
+                            ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                            : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                        }`}
+                      >
+                        {currentSlide.backgroundEnd ? "Gradient On" : "+ Gradient"}
+                      </button>
+                    </div>
+                    <ColorSwatchPicker
+                      label="Fill"
+                      options={SLIDE_BG_SWATCHES}
+                      value={currentSlide.background || "#FFFFFF"}
+                      onChange={(bg) => updateCurrentSlide((s) => ({ ...s, background: bg }))}
+                      size="sm"
+                    />
+                    {currentSlide.backgroundEnd && (
+                      <div className="space-y-2 rounded-lg border border-[#EFEAEA] bg-[#FAF8F8] p-2">
+                        <ColorSwatchPicker
+                          label="End"
+                          options={SLIDE_BG_SWATCHES}
+                          value={currentSlide.backgroundEnd}
+                          onChange={(bgEnd) =>
+                            updateCurrentSlide((s) => ({ ...s, backgroundEnd: bgEnd }))
+                          }
+                          size="sm"
+                        />
+                        <label className="block space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Angle</span>
+                            <span className="font-mono-code">
+                              {currentSlide.backgroundAngle ?? 135}°
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={15}
+                            value={currentSlide.backgroundAngle ?? 135}
+                            onChange={(e) =>
+                              updateCurrentSlide((s) => ({
+                                ...s,
+                                backgroundAngle: parseInt(e.target.value, 10),
+                              }))
+                            }
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="mb-1 text-[10.5px] font-semibold text-[#57534E]">Pattern</div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {PATTERN_OPTIONS.map((pt) => (
+                          <button
+                            key={pt.id}
+                            type="button"
+                            onClick={() =>
+                              updateCurrentSlide((s) => ({
+                                ...s,
+                                pattern: pt.id as CanvasPattern,
+                              }))
+                            }
+                            className={`rounded-md border py-1 text-[10.5px] font-semibold ${
+                              (currentSlide.pattern || "none") === pt.id
+                                ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                                : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                            }`}
+                          >
+                            {pt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Accent Decoration Chrome */}
+                  <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                      Slide Accent Decoration
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {CHROME_STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            updateCurrentSlide((s) => ({
+                              ...s,
+                              chromeStyle: opt.id,
+                              accentBar: opt.id === "top-bar",
+                            }))
+                          }
+                          className={`rounded-md border px-1.5 py-1 text-[10px] font-semibold ${
+                            getSlideChromeStyle(currentSlide) === opt.id
+                              ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
+                              : "border-[#E6DEDE] bg-[#FAF8F8] text-[#57534E]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {getSlideChromeStyle(currentSlide) !== "none" && (
+                      <>
+                        <ColorSwatchPicker
+                          label="Primary"
+                          options={SLIDE_ACCENT_SWATCHES}
+                          value={currentSlide.accentColor || effectiveDeckStyle.accentColor}
+                          onChange={(c) => updateCurrentSlide((s) => ({ ...s, accentColor: c }))}
+                          size="sm"
+                        />
+                        <ColorSwatchPicker
+                          label="Secondary"
+                          options={SLIDE_ACCENT_SWATCHES}
+                          value={
+                            currentSlide.secondaryAccent || effectiveDeckStyle.secondaryAccent
+                          }
+                          onChange={(c) =>
+                            updateCurrentSlide((s) => ({ ...s, secondaryAccent: c }))
+                          }
+                          size="sm"
+                        />
+                        <label className="block space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                            <span>Bar Thickness</span>
+                            <span className="font-mono-code">
+                              {currentSlide.chromeThickness ?? 8}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={2}
+                            max={28}
+                            step={1}
+                            value={currentSlide.chromeThickness ?? 8}
+                            onChange={(e) =>
+                              updateCurrentSlide((s) => ({
+                                ...s,
+                                chromeThickness: parseInt(e.target.value, 10),
+                              }))
+                            }
+                            className="w-full accent-[#B45309]"
+                          />
+                        </label>
+                      </>
+                    )}
+                  </section>
+
+                  {/* Slide Outer Border */}
+                  <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                      Slide Frame Border
+                    </div>
+                    <ColorSwatchPicker
+                      label="Border"
+                      options={SLIDE_STROKE_SWATCHES}
+                      value={currentSlide.borderColor || ""}
+                      onChange={(c) =>
+                        updateCurrentSlide((s) => ({
+                          ...s,
+                          borderColor: c || undefined,
+                          borderWidth: c ? s.borderWidth || 4 : 0,
+                        }))
+                      }
+                      size="sm"
+                    />
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10.5px] font-semibold text-[#57534E]">
+                        <span>Border Width</span>
+                        <span className="font-mono-code">{currentSlide.borderWidth ?? 0}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={16}
+                        step={1}
+                        value={currentSlide.borderWidth ?? 0}
+                        onChange={(e) => {
+                          const w = parseInt(e.target.value, 10);
+                          updateCurrentSlide((s) => ({
+                            ...s,
+                            borderWidth: w,
+                            borderColor:
+                              w > 0 ? s.borderColor || effectiveDeckStyle.accentColor : s.borderColor,
+                          }));
+                        }}
+                        className="w-full accent-[#B45309]"
+                      />
+                    </label>
+                  </section>
+
+                  {/* Default Slide Typography & Palette */}
+                  <section className="space-y-2.5 border-t border-[#F2ECEC] pt-3">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                      Slide Palette &amp; Defaults
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-[10.5px] font-semibold text-[#57534E]">
+                        Heading Font
+                      </label>
+                      <FontFamilySelect
+                        value={currentSlide.headingFont || effectiveDeckStyle.headingFont}
+                        onChange={(headingFont) =>
+                          updateCurrentSlide((s) => ({ ...s, headingFont }))
+                        }
+                        className="w-full"
+                      />
+                      <label className="block text-[10.5px] font-semibold text-[#57534E]">
+                        Body Font
+                      </label>
+                      <FontFamilySelect
+                        value={currentSlide.bodyFont || effectiveDeckStyle.bodyFont}
+                        onChange={(bodyFont) => updateCurrentSlide((s) => ({ ...s, bodyFont }))}
+                        className="w-full"
+                      />
+                    </div>
+                    <ColorSwatchPicker
+                      label="Default Text"
+                      options={SLIDE_TEXT_SWATCHES}
+                      value={currentSlide.textColor || effectiveDeckStyle.textColor}
+                      onChange={(textColor) => updateCurrentSlide((s) => ({ ...s, textColor }))}
+                      size="sm"
+                    />
+                    <ColorSwatchPicker
+                      label="Card Fill"
+                      options={SLIDE_FILL_SWATCHES}
+                      value={currentSlide.surfaceBg || effectiveDeckStyle.surfaceBg}
+                      onChange={(surfaceBg) => updateCurrentSlide((s) => ({ ...s, surfaceBg }))}
+                      size="sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyCurrentSlideStyleToAll}
+                      className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#B45309] py-2 text-[11px] font-bold text-white shadow-xs transition hover:bg-[#92400E]"
+                    >
+                      <Paintbrush className="h-3.5 w-3.5" /> Apply Style to All Slides
+                    </button>
+                  </section>
+                </>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

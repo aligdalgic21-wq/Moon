@@ -95,70 +95,93 @@
   background: #b9abab;
 }
 
-/* Document editor rich prose styling */
+/* Document editor rich prose styling (fully customizable via --doc-* CSS variables) */
 .moon-doc-canvas {
   outline: none;
-  line-height: 1.65;
-  color: #1c1917;
+  line-height: var(--doc-line-height, 1.65);
+  letter-spacing: var(--doc-letter-spacing, 0em);
+  color: var(--doc-text, #1c1917);
 }
 
 .moon-doc-canvas:empty::before {
   content: attr(data-placeholder);
-  color: #a8a29e;
+  color: var(--doc-muted, #a8a29e);
+  opacity: 0.65;
   pointer-events: none;
 }
 
 .moon-doc-canvas h1 {
+  font-family: var(--doc-heading-font, inherit);
   font-size: 2rem;
   font-weight: 700;
   line-height: 1.25;
-  margin: 0.7em 0 0.4em;
-  color: var(--doc-accent, #1c1917);
+  margin: 0.65em 0 0.4em;
+  color: var(--doc-heading-color, var(--doc-accent, #1c1917));
   letter-spacing: -0.02em;
 }
 
 .moon-doc-canvas h2 {
+  font-family: var(--doc-heading-font, inherit);
   font-size: 1.35rem;
   font-weight: 700;
   line-height: 1.3;
-  margin: 0.9em 0 0.4em;
-  color: var(--doc-accent, #1b365d);
-  border-bottom: 2px solid color-mix(in srgb, var(--doc-accent, #2b579a) 22%, white);
+  margin: 0.85em 0 0.4em;
+  color: var(--doc-heading-color, var(--doc-accent, #1b365d));
+  border-bottom: var(--doc-h2-border, 2px solid color-mix(in srgb, var(--doc-accent, #2b579a) 26%, transparent));
   padding-bottom: 0.22rem;
 }
 
 .moon-doc-canvas h3 {
+  font-family: var(--doc-heading-font, inherit);
   font-size: 1.08rem;
   font-weight: 700;
   line-height: 1.35;
-  margin: 0.75em 0 0.3em;
-  color: #1c1917;
+  margin: 0.7em 0 0.3em;
+  color: var(--doc-heading-color, var(--doc-text, #1c1917));
 }
 
 .moon-doc-canvas p {
-  margin: 0.5em 0;
+  margin: var(--doc-paragraph-gap, 0.55em) 0;
 }
 
 .moon-doc-canvas ul {
   list-style-type: disc;
   padding-left: 1.6rem;
-  margin: 0.55em 0;
+  margin: var(--doc-paragraph-gap, 0.55em) 0;
 }
 
 .moon-doc-canvas ol {
   list-style-type: decimal;
   padding-left: 1.6rem;
-  margin: 0.55em 0;
+  margin: var(--doc-paragraph-gap, 0.55em) 0;
+}
+
+.moon-doc-canvas li::marker {
+  color: var(--doc-accent, #1d4e89);
+}
+
+.moon-doc-canvas a {
+  color: var(--doc-accent, #1d4e89);
+  text-decoration: underline;
 }
 
 .moon-doc-canvas blockquote {
-  border-left: 3.5px solid var(--doc-accent, #2b579a);
-  background-color: color-mix(in srgb, var(--doc-accent, #2b579a) 7%, white);
-  padding: 0.65rem 1rem;
+  border-left: 3.5px solid var(--doc-callout-border, var(--doc-accent, #2b579a));
+  background-color: var(--doc-callout-bg, color-mix(in srgb, var(--doc-accent, #2b579a) 8%, transparent));
+  padding: 0.7rem 1rem;
   margin: 0.9rem 0;
-  color: #334155;
+  color: var(--doc-callout-text, var(--doc-text, #334155));
   font-style: italic;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--doc-callout-radius, 6px) var(--doc-callout-radius, 6px) 0;
+}
+
+.moon-doc-canvas .moon-doc-panel {
+  border: 1px solid var(--doc-table-border, #d8dee6);
+  background-color: var(--doc-callout-bg, #eff5fc);
+  color: var(--doc-callout-text, var(--doc-text, #1c1917));
+  border-radius: var(--doc-callout-radius, 8px);
+  padding: 0.85rem 1.05rem;
+  margin: 0.9rem 0;
 }
 
 .moon-doc-canvas table {
@@ -170,20 +193,24 @@
 
 .moon-doc-canvas th,
 .moon-doc-canvas td {
-  border: 1px solid #d8dee6;
+  border: 1px solid var(--doc-table-border, #d8dee6);
   padding: 0.5rem 0.75rem;
   text-align: left;
 }
 
 .moon-doc-canvas th {
-  background-color: color-mix(in srgb, var(--doc-accent, #2b579a) 11%, white);
+  background-color: var(--doc-table-header-bg, color-mix(in srgb, var(--doc-accent, #2b579a) 12%, transparent));
   font-weight: 700;
-  color: var(--doc-accent, #1b365d);
+  color: var(--doc-table-header-text, var(--doc-accent, #1b365d));
+}
+
+.moon-doc-canvas tbody tr:nth-child(even) td {
+  background-color: var(--doc-table-zebra, transparent);
 }
 
 .moon-doc-canvas hr {
   border: none;
-  border-top: 1px solid #e6dede;
+  border-top: 1.5px solid var(--doc-divider, #e6dede);
   margin: 1.25rem 0;
 }
 

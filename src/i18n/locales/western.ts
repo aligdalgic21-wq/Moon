@@ -87,7 +87,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Quitar de favoritos",
     "library.duplicateNote": "Duplicar nota",
     "library.deleteNote": "Eliminar nota",
-    "library.suiteFilesSummary": "{count} {unit} · 32 plantillas",
+    "library.suiteFilesSummary": "{count} {unit} · 8 plantillas",
 
     "legal.privacy": "Privacidad",
     "legal.terms": "Términos",
@@ -448,7 +448,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Retirer des favoris",
     "library.duplicateNote": "Dupliquer la note",
     "library.deleteNote": "Supprimer la note",
-    "library.suiteFilesSummary": "{count} {unit} · 32 modèles",
+    "library.suiteFilesSummary": "{count} {unit} · 8 modèles",
 
     "legal.privacy": "Confidentialité",
     "legal.terms": "Conditions",
@@ -809,7 +809,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Aus Favoriten entfernen",
     "library.duplicateNote": "Notiz duplizieren",
     "library.deleteNote": "Notiz löschen",
-    "library.suiteFilesSummary": "{count} {unit} · 32 Vorlagen",
+    "library.suiteFilesSummary": "{count} {unit} · 8 Vorlagen",
 
     "legal.privacy": "Datenschutz",
     "legal.terms": "Nutzung",
@@ -1170,7 +1170,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Rimuovi dai preferiti",
     "library.duplicateNote": "Duplica nota",
     "library.deleteNote": "Elimina nota",
-    "library.suiteFilesSummary": "{count} {unit} · 32 modelli",
+    "library.suiteFilesSummary": "{count} {unit} · 8 modelli",
 
     "legal.privacy": "Privacy",
     "legal.terms": "Termini",
@@ -1531,7 +1531,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Remover dos favoritos",
     "library.duplicateNote": "Duplicar nota",
     "library.deleteNote": "Excluir nota",
-    "library.suiteFilesSummary": "{count} {unit} · 32 modelos",
+    "library.suiteFilesSummary": "{count} {unit} · 8 modelos",
 
     "legal.privacy": "Privacidade",
     "legal.terms": "Termos",
@@ -1892,7 +1892,7 @@ export const WESTERN_LOCALES: Record<"es" | "fr" | "de" | "it" | "pt" | "tr", Me
     "library.removeFavorite": "Favorilerden Çıkar",
     "library.duplicateNote": "Notu çoğalt",
     "library.deleteNote": "Notu sil",
-    "library.suiteFilesSummary": "{count} {unit} · 32 şablon",
+    "library.suiteFilesSummary": "{count} {unit} · 8 şablon",
 
     "legal.privacy": "Gizlilik",
     "legal.terms": "Koşullar",

@@ -48,10 +48,11 @@ import { WorkspaceErrorBoundary } from "./components/WorkspaceErrorBoundary";
 import {
   createBlankDocData,
   createBlankSheetData,
-  createSlideFromLayout,
-  DOC_TEMPLATES,
-  SHEET_TEMPLATES,
-  SLIDE_TEMPLATES,
+  createBlankSlideDeckData,
+  createDocFromStyleTemplate,
+  createSheetFromStyleTemplate,
+  createSlideDeckFromStyleTemplate,
+  getStyleTemplateById,
   uid,
 } from "./utils/templates";
 import {
@@ -390,7 +391,7 @@ export function App() {
       let newFile: WorkspaceFile;
 
       if (kind === "doc") {
-        const tpl = templateId ? DOC_TEMPLATES.find((t) => t.id === templateId) : undefined;
+        const tpl = getStyleTemplateById(templateId);
         const blankDoc: MoonDocData = {
           ...createBlankDocData(),
           pageSize: settings.docPageSize,
@@ -399,40 +400,46 @@ export function App() {
           margins: settings.docMargins,
           showPageNumbers: settings.docShowPageNumbers,
         };
+        const docData = tpl
+          ? createDocFromStyleTemplate(tpl, {
+              pageSize: settings.docPageSize,
+              margins: settings.docMargins,
+              showPageNumbers: settings.docShowPageNumbers,
+            })
+          : blankDoc;
         newFile = {
           id: uid("file"),
           name: tpl ? tpl.name : "Untitled Document",
           kind: "doc",
           createdAt: now,
           updatedAt: now,
-          summary: tpl ? tpl.description : "Blank document",
-          data: tpl ? structuredClone(tpl.data) : blankDoc,
+          summary: tpl ? `${tpl.name} style` : "Blank document",
+          data: docData,
         };
       } else if (kind === "slide") {
-        const tpl = templateId ? SLIDE_TEMPLATES.find((t) => t.id === templateId) : undefined;
-        const blankDeck: MoonSlideDeckData = {
-          theme: "crimson-classic",
-          slides: [createSlideFromLayout(settings.slideStarterLayout)],
-        };
+        const tpl = getStyleTemplateById(templateId);
+        const deckData: MoonSlideDeckData = tpl
+          ? createSlideDeckFromStyleTemplate(tpl, settings.slideStarterLayout)
+          : createBlankSlideDeckData(settings.slideStarterLayout);
         newFile = {
           id: uid("file"),
           name: tpl ? tpl.name : "Untitled Presentation",
           kind: "slide",
           createdAt: now,
           updatedAt: now,
-          summary: tpl ? tpl.description : "Blank presentation",
-          data: tpl ? structuredClone(tpl.data) : blankDeck,
+          summary: tpl ? `1 slide · ${tpl.name}` : "Blank presentation",
+          data: deckData,
         };
       } else if (kind === "sheet") {
-        const tpl = templateId ? SHEET_TEMPLATES.find((t) => t.id === templateId) : undefined;
+        const tpl = getStyleTemplateById(templateId);
         newFile = {
           id: uid("file"),
           name: tpl ? tpl.name : "Untitled Sheet",
           kind: "sheet",
           createdAt: now,
           updatedAt: now,
-          summary: tpl ? tpl.description : "Blank workbook",
-          data: tpl ? structuredClone(tpl.data) : createBlankSheetData(),
+          summary: tpl ? `1 sheet · ${tpl.name}` : "Blank workbook",
+          data: tpl ? createSheetFromStyleTemplate(tpl) : createBlankSheetData(),
         };
       } else {
         let bytes: Uint8Array;

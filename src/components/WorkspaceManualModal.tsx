@@ -77,8 +77,8 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
             detail: "Click Import in the top bar, File tab, or Suite Hub—or drag and drop a file directly onto the page—to import .docx, .odt, .pdf (editable text), .md, .html, .rtf, or .txt documents locally with headings, bold/italic, lists, tables, and embedded images preserved.",
           },
           {
-            label: "Starter Templates",
-            detail: "Open the File tab to reset to a Blank Document or load built-in templates with pre-styled headings and tables.",
+            label: "Unified Style Templates & Full Inspector",
+            detail: "Choose a text-free style template from the Suite Hub, File tab, or Design tab to apply one cohesive visual style across every page, and customize page backgrounds, patterns, borders, accent bars, typography, callouts, tables, and dividers in the Style Inspector.",
           },
           {
             label: "Zoom & Live Stats",
@@ -226,7 +226,7 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
         bullets: [
           {
             label: "Add Slides by Layout",
-            detail: "Click New Slide for Title & Content, or open + Add Layout to pick Title Cover, Two Column Cards, Crimson Section Break, or Blank Canvas.",
+            detail: "Click New Slide for Title & Content, or open + Add Layout to pick Title Cover, Two Column Cards, Section Break, or Blank Canvas—all automatically styled to match your deck.",
           },
           {
             label: "Duplicate, Reorder & Delete",
@@ -237,8 +237,8 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
             detail: "Click Import in the top bar, File tab, or Suite Hub—or drag and drop a deck directly onto the stage—to import .pptx, .odp, .pdf, .md, or .txt presentations locally with slides, layouts, shapes, images, tables, and speaker notes preserved.",
           },
           {
-            label: "Starter Decks",
-            detail: "Browse short (1–3), medium (4–6), or full (7+) slide templates in the Suite Hub, File tab, or Design tab.",
+            label: "Unified Style Templates",
+            detail: "Pick any text-free style template in the Suite Hub, File tab, Design tab, or Style Inspector to style every slide in your deck consistently.",
           },
         ],
       },
@@ -254,8 +254,8 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
             detail: "Click any element to select it, drag its frame to reposition, or drag its bottom-right corner handle to resize smoothly.",
           },
           {
-            label: "Live Text Styling",
-            detail: "Select a text box to customize its Font Family, Font Size (6–100 px), Bold weight, Left/Center/Right alignment, and Text color swatch.",
+            label: "Full Element & Slide Styling",
+            detail: "Use the right-side Style Inspector to customize text fonts, weights, italic/underline/strikethrough, case, alignment, line/letter spacing, box fills & gradients, borders, corners, padding, shadows, opacity, rotation, layer order, slide gradients, patterns, and accent chrome.",
           },
           {
             label: "Shape Colors & Removal",

@@ -87,7 +87,7 @@ export const EN_MESSAGES = {
   "library.removeFavorite": "Remove from Favorites",
   "library.duplicateNote": "Duplicate note",
   "library.deleteNote": "Delete note",
-  "library.suiteFilesSummary": "{count} {unit} · 32 templates",
+  "library.suiteFilesSummary": "{count} {unit} · 8 style templates",
 
   // Legal links
   "legal.privacy": "Privacy",

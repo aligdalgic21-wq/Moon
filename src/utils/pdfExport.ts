@@ -472,8 +472,64 @@ export async function imagesToPdf(
   return pdfDoc.save();
 }
 
+function drawChromeOnPdfPage(
+  pg: PDFPage,
+  w: number,
+  h: number,
+  chromeStyle: string | undefined,
+  primaryHex: string,
+  secondaryHex: string,
+  thickness = 6
+) {
+  const mode = chromeStyle || "none";
+  if (mode === "none") return;
+  const primary = hexToRgb(primaryHex);
+  const secondary = hexToRgb(secondaryHex);
+  const t = Math.max(2, thickness);
+  const subT = Math.max(1.5, t * 0.45);
+
+  if (mode === "top-bar") {
+    pg.drawRectangle({ x: 0, y: h - t, width: w, height: t, color: primary });
+    pg.drawRectangle({ x: 0, y: h - t - subT, width: w * 0.26, height: subT, color: secondary });
+  } else if (mode === "bottom-bar") {
+    pg.drawRectangle({ x: 0, y: 0, width: w, height: t, color: primary });
+    pg.drawRectangle({ x: w * 0.7, y: t, width: w * 0.3, height: subT, color: secondary });
+  } else if (mode === "left-stripe") {
+    const lw = Math.max(4, t * 1.4);
+    pg.drawRectangle({ x: 0, y: 0, width: lw, height: h, color: primary });
+    pg.drawRectangle({ x: lw, y: 0, width: subT, height: h, color: secondary });
+  } else if (mode === "double-bar") {
+    pg.drawRectangle({ x: 0, y: h - t, width: w, height: t, color: primary });
+    pg.drawRectangle({ x: 0, y: 0, width: w, height: Math.max(2, t * 0.7), color: secondary });
+  } else if (mode === "frame") {
+    const inset = 12;
+    pg.drawRectangle({
+      x: inset,
+      y: inset,
+      width: w - inset * 2,
+      height: h - inset * 2,
+      borderColor: primary,
+      borderWidth: 1.5,
+      opacity: 0,
+      borderOpacity: 0.6,
+    });
+    pg.drawRectangle({
+      x: inset,
+      y: h - inset - Math.max(3, t * 0.6),
+      width: (w - inset * 2) * 0.24,
+      height: Math.max(3, t * 0.6),
+      color: primary,
+    });
+  } else if (mode === "corner-accent") {
+    const bw = 24;
+    pg.drawRectangle({ x: 0, y: h - Math.max(2, t * 0.75), width: w, height: Math.max(2, t * 0.75), color: primary });
+    pg.drawRectangle({ x: w - bw, y: h * 0.76, width: bw, height: h * 0.24, color: primary });
+    pg.drawRectangle({ x: w - bw, y: h * 0.62, width: bw, height: h * 0.14, color: secondary });
+  }
+}
+
 /**
- * Convert a MoonDoc document directly into a clean paginated PDF binary.
+ * Convert a MoonDoc document directly into a clean paginated PDF binary honoring full docStyle & multi-page layout.
  */
 export async function exportMoonDocToPdf(title: string, docData: MoonDocData): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
@@ -489,74 +545,83 @@ export async function exportMoonDocToPdf(title: string, docData: MoonDocData): P
   const margin = docData.margins === "narrow" ? 42 : docData.margins === "wide" ? 76 : 56;
   const maxTextW = pageW - margin * 2;
 
-  const crimson = rgb(0.722, 0.114, 0.141);
-  const ink = rgb(0.11, 0.1, 0.09);
-  const muted = rgb(0.45, 0.42, 0.4);
+  const st = docData.docStyle || {};
+  const pageBgHex = st.pageBg || "#FFFFFF";
+  const accentHex = st.chromeColor || docData.accentColor || "#1D4E89";
+  const secondaryHex = st.chromeSecondaryColor || "#60A5FA";
+  const headingHex = st.headingColor || accentHex;
+  const textHex = st.textColor || "#1C1917";
+  const mutedHex = st.mutedColor || "#78716C";
+  const calloutBorderHex = st.calloutBorderColor || accentHex;
 
-  // Extract structured blocks from HTML safely via DOMParser
+  const pageBgRgb = hexToRgb(pageBgHex);
+  const headingRgb = hexToRgb(headingHex);
+  const inkRgb = hexToRgb(textHex);
+  const mutedRgb = hexToRgb(mutedHex);
+  const calloutRgb = hexToRgb(calloutBorderHex);
+  const baseBodySize = Math.max(8, Math.min(20, (parseInt(docData.fontSize, 10) || 15) * 0.74));
+  const lineHeightMul = st.lineHeight ?? 1.5;
+
+  const rawPages =
+    Array.isArray(docData.pages) && docData.pages.length > 0
+      ? docData.pages
+      : docData.html && docData.html.includes("data-moon-page-break")
+      ? docData.html.split(/<hr[^>]*data-moon-page-break=["']true["'][^>]*\/?>/i)
+      : [docData.html || ""];
+
   const parser = new DOMParser();
-  const htmlDoc = parser.parseFromString(docData.html || "", "text/html");
-  const blocks: Array<{ kind: "h1" | "h2" | "h3" | "p" | "li" | "quote"; text: string }> = [];
 
-  function walk(node: Node) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const txt = (node.textContent || "").trim();
-      if (txt) blocks.push({ kind: "p", text: txt });
-      return;
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) return;
-    const el = node as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-    if (tag === "h1" || tag === "h2" || tag === "h3") {
-      const txt = (el.textContent || "").trim();
-      if (txt) blocks.push({ kind: tag, text: txt });
-    } else if (tag === "li") {
-      const txt = (el.textContent || "").trim();
-      if (txt) blocks.push({ kind: "li", text: "• " + txt });
-    } else if (tag === "blockquote") {
-      const txt = (el.textContent || "").trim();
-      if (txt) blocks.push({ kind: "quote", text: txt });
-    } else if (tag === "p" || tag === "div") {
-      const hasBlockChildren = Array.from(el.children).some((c) =>
-        ["p", "div", "h1", "h2", "h3", "ul", "ol", "table", "blockquote"].includes(
-          c.tagName.toLowerCase()
-        )
-      );
-      if (hasBlockChildren) {
-        Array.from(el.childNodes).forEach(walk);
-      } else {
-        const txt = (el.textContent || "").trim();
-        if (txt) blocks.push({ kind: "p", text: txt });
-      }
-    } else if (tag === "tr") {
-      const rowText = Array.from(el.children)
-        .map((c) => (c.textContent || "").trim())
-        .join("  |  ");
-      if (rowText) blocks.push({ kind: "p", text: rowText });
-    } else {
-      Array.from(el.childNodes).forEach(walk);
-    }
-  }
-  Array.from(htmlDoc.body.childNodes).forEach(walk);
-
-  let page = pdfDoc.addPage([pageW, pageH]);
+  let pageNum = 0;
+  let currentPage: PDFPage | null = null;
   let y = pageH - margin;
-  let pageNum = 1;
 
-  const drawChrome = (pg: typeof page, num: number) => {
-    pg.drawRectangle({ x: 0, y: pageH - 6, width: pageW, height: 6, color: crimson });
+  const startNewPdfPage = (): PDFPage => {
+    const pg = pdfDoc.addPage([pageW, pageH]);
+    currentPage = pg;
+    pageNum++;
+    if (pageBgHex.toUpperCase() !== "#FFFFFF") {
+      pg.drawRectangle({ x: 0, y: 0, width: pageW, height: pageH, color: pageBgRgb });
+    }
+    if (st.pageBorderColor && (st.pageBorderWidth ?? 0) > 0) {
+      pg.drawRectangle({
+        x: 2,
+        y: 2,
+        width: pageW - 4,
+        height: pageH - 4,
+        borderColor: hexToRgb(st.pageBorderColor),
+        borderWidth: Math.min(6, st.pageBorderWidth || 1),
+        opacity: 0,
+      });
+    }
+    drawChromeOnPdfPage(
+      pg,
+      pageW,
+      pageH,
+      st.chromeStyle ?? "top-bar",
+      accentHex,
+      secondaryHex,
+      st.chromeThickness ?? 6
+    );
     if (docData.headerText) {
-      pg.drawText(docData.headerText.replace(/[^\x20-\x7E]/g, " "), {
-        x: margin,
+      const hdr = sanitizePdfText(docData.headerText);
+      const hdrW = fontRegular.widthOfTextAtSize(hdr, 8.5);
+      const hx =
+        st.headerFooterAlign === "center"
+          ? (pageW - hdrW) / 2
+          : st.headerFooterAlign === "right"
+          ? pageW - margin - hdrW
+          : margin;
+      pg.drawText(hdr, {
+        x: Math.max(margin, hx),
         y: pageH - 26,
         size: 8.5,
         font: fontRegular,
-        color: muted,
+        color: mutedRgb,
       });
     }
     const footerStr = [
-      docData.footerText?.replace(/[^\x20-\x7E]/g, " "),
-      docData.showPageNumbers ? `Page ${num}` : "",
+      docData.footerText ? sanitizePdfText(docData.footerText) : "",
+      docData.showPageNumbers ? `Page ${pageNum}` : "",
     ]
       .filter(Boolean)
       .join("   ·   ");
@@ -566,69 +631,121 @@ export async function exportMoonDocToPdf(title: string, docData: MoonDocData): P
         y: 26,
         size: 8.5,
         font: fontRegular,
-        color: muted,
+        color: mutedRgb,
       });
     }
+    y = pageH - margin;
+    return pg;
   };
 
-  drawChrome(page, pageNum);
-
-  const ensureSpace = (needed: number) => {
-    if (y - needed < margin) {
-      page = pdfDoc.addPage([pageW, pageH]);
-      pageNum++;
-      drawChrome(page, pageNum);
-      y = pageH - margin;
+  const ensureSpace = (needed: number): PDFPage => {
+    if (!currentPage || y - needed < margin) {
+      return startNewPdfPage();
     }
+    return currentPage;
   };
 
-  for (const blk of blocks) {
-    const cleanText = blk.text.replace(/[^\x20-\x7E]/g, " ");
-    const size =
-      blk.kind === "h1" ? 20 : blk.kind === "h2" ? 14.5 : blk.kind === "h3" ? 12 : 10.5;
-    const font =
-      blk.kind === "h1" || blk.kind === "h2" || blk.kind === "h3" ? fontBold : fontRegular;
-    const color = blk.kind === "h3" ? crimson : ink;
-    const lineHeight = size * 1.48;
-    const indent = blk.kind === "li" || blk.kind === "quote" ? 14 : 0;
+  for (const pageHtml of rawPages) {
+    startNewPdfPage();
+    const htmlDoc = parser.parseFromString(pageHtml || "", "text/html");
+    const blocks: Array<{ kind: "h1" | "h2" | "h3" | "p" | "li" | "quote"; text: string }> = [];
 
-    if (blk.kind === "h1" || blk.kind === "h2") y -= 8;
-
-    const words = cleanText.split(/\s+/);
-    let line = "";
-    const wrapped: string[] = [];
-    for (const w of words) {
-      const candidate = line ? `${line} ${w}` : w;
-      if (font.widthOfTextAtSize(candidate, size) > maxTextW - indent && line) {
-        wrapped.push(line);
-        line = w;
+    function walk(node: Node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const txt = (node.textContent || "").trim();
+        if (txt) blocks.push({ kind: "p", text: txt });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const el = node as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "h1" || tag === "h2" || tag === "h3") {
+        const txt = (el.textContent || "").trim();
+        if (txt) blocks.push({ kind: tag, text: txt });
+      } else if (tag === "li") {
+        const txt = (el.textContent || "").trim();
+        if (txt) blocks.push({ kind: "li", text: "• " + txt });
+      } else if (tag === "blockquote") {
+        const txt = (el.textContent || "").trim();
+        if (txt) blocks.push({ kind: "quote", text: txt });
+      } else if (tag === "p" || tag === "div") {
+        const hasBlockChildren = Array.from(el.children).some((c) =>
+          ["p", "div", "h1", "h2", "h3", "ul", "ol", "table", "blockquote"].includes(
+            c.tagName.toLowerCase()
+          )
+        );
+        if (hasBlockChildren) {
+          Array.from(el.childNodes).forEach(walk);
+        } else {
+          const txt = (el.textContent || "").trim();
+          if (txt) blocks.push({ kind: "p", text: txt });
+        }
+      } else if (tag === "tr") {
+        const rowText = Array.from(el.children)
+          .map((c) => (c.textContent || "").trim())
+          .join("  |  ");
+        if (rowText) blocks.push({ kind: "p", text: rowText });
       } else {
-        line = candidate;
+        Array.from(el.childNodes).forEach(walk);
       }
     }
-    if (line) wrapped.push(line);
+    Array.from(htmlDoc.body.childNodes).forEach(walk);
 
-    for (const ln of wrapped) {
-      ensureSpace(lineHeight);
-      if (blk.kind === "quote") {
-        page.drawLine({
-          start: { x: margin + 2, y: y + 2 },
-          end: { x: margin + 2, y: y - lineHeight + 4 },
-          thickness: 2,
-          color: crimson,
-        });
+    for (const blk of blocks) {
+      const cleanText = sanitizePdfText(blk.text);
+      const size =
+        blk.kind === "h1"
+          ? baseBodySize * 1.85
+          : blk.kind === "h2"
+          ? baseBodySize * 1.35
+          : blk.kind === "h3"
+          ? baseBodySize * 1.12
+          : baseBodySize;
+      const font =
+        blk.kind === "h1" || blk.kind === "h2" || blk.kind === "h3" ? fontBold : fontRegular;
+      const color =
+        blk.kind === "h1" || blk.kind === "h2" || blk.kind === "h3" ? headingRgb : inkRgb;
+      const lineHeight = size * Math.max(1.2, Math.min(2.1, lineHeightMul));
+      const indent = blk.kind === "li" || blk.kind === "quote" ? 14 : 0;
+
+      if (blk.kind === "h1" || blk.kind === "h2") y -= 8;
+
+      const words = cleanText.split(/\s+/);
+      let line = "";
+      const wrapped: string[] = [];
+      for (const w of words) {
+        const candidate = line ? `${line} ${w}` : w;
+        if (font.widthOfTextAtSize(candidate, size) > maxTextW - indent && line) {
+          wrapped.push(line);
+          line = w;
+        } else {
+          line = candidate;
+        }
       }
-      page.drawText(ln, { x: margin + indent, y: y - size, size, font, color });
-      y -= lineHeight;
+      if (line) wrapped.push(line);
+
+      for (const ln of wrapped) {
+        const activePg = ensureSpace(lineHeight);
+        if (blk.kind === "quote") {
+          activePg.drawLine({
+            start: { x: margin + 2, y: y + 2 },
+            end: { x: margin + 2, y: y - lineHeight + 4 },
+            thickness: 2.5,
+            color: calloutRgb,
+          });
+        }
+        activePg.drawText(ln, { x: margin + indent, y: y - size, size, font, color });
+        y -= lineHeight;
+      }
+      y -= blk.kind === "p" || blk.kind === "li" ? 5 : 8;
     }
-    y -= blk.kind === "p" || blk.kind === "li" ? 5 : 8;
   }
 
   return pdfDoc.save();
 }
 
 /**
- * Convert a MoonSlide deck into a clean 16:9 widescreen PDF binary.
+ * Convert a MoonSlide deck into a clean 16:9 widescreen PDF binary honoring full slide & element styles.
  */
 export async function exportMoonSlideToPdf(
   title: string,
@@ -638,10 +755,11 @@ export async function exportMoonSlideToPdf(
   pdfDoc.setTitle(title);
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const fontBoldOblique = await pdfDoc.embedFont(StandardFonts.HelveticaBoldOblique);
 
   const slideW = 960;
   const slideH = 540;
-  const crimson = rgb(0.722, 0.114, 0.141);
 
   for (const slide of deck.slides) {
     const page = pdfDoc.addPage([slideW, slideH]);
@@ -653,13 +771,27 @@ export async function exportMoonSlideToPdf(
       color: hexToRgb(slide.background || "#FFFFFF"),
     });
 
-    if (slide.accentBar) {
+    const chromeMode = slide.chromeStyle ?? (slide.accentBar ? "top-bar" : "none");
+    drawChromeOnPdfPage(
+      page,
+      slideW,
+      slideH,
+      chromeMode,
+      slide.accentColor || "#B81D24",
+      slide.secondaryAccent || "#F43F5E",
+      slide.chromeThickness ?? 8
+    );
+
+    if (slide.borderColor && (slide.borderWidth ?? 0) > 0) {
+      const bw = Math.min(14, slide.borderWidth || 2);
       page.drawRectangle({
-        x: 0,
-        y: slideH - 8,
-        width: slideW,
-        height: 8,
-        color: crimson,
+        x: bw / 2,
+        y: bw / 2,
+        width: slideW - bw,
+        height: slideH - bw,
+        borderColor: hexToRgb(slide.borderColor),
+        borderWidth: bw,
+        opacity: 0,
       });
     }
 
@@ -668,17 +800,64 @@ export async function exportMoonSlideToPdf(
       const w = (el.w / 100) * slideW;
       const h = (el.h / 100) * slideH;
       const yTop = slideH - (el.y / 100) * slideH;
+      const opacity = el.opacity ?? 1;
+
+      if (el.type === "image" && el.imageUrl && el.imageUrl.startsWith("data:image/")) {
+        try {
+          const commaIdx = el.imageUrl.indexOf(",");
+          if (commaIdx !== -1) {
+            const b64 = el.imageUrl.slice(commaIdx + 1);
+            const binStr = atob(b64);
+            const imgBytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
+            const embedded = el.imageUrl.includes("image/png")
+              ? await pdfDoc.embedPng(imgBytes)
+              : await pdfDoc.embedJpg(imgBytes);
+            page.drawImage(embedded, { x, y: yTop - h, width: w, height: h, opacity });
+            if (el.stroke && (el.strokeWidth ?? 1.5) > 0) {
+              page.drawRectangle({
+                x,
+                y: yTop - h,
+                width: w,
+                height: h,
+                borderColor: hexToRgb(el.stroke),
+                borderWidth: el.strokeWidth ?? 1.5,
+                opacity: 0,
+                borderOpacity: opacity,
+              });
+            }
+          }
+        } catch {
+          // ignore unsupported image format on PDF export
+        }
+        continue;
+      }
 
       if (el.type === "shape") {
         const fillCol = el.fill ? hexToRgb(el.fill) : undefined;
         const strokeCol = el.stroke ? hexToRgb(el.stroke) : undefined;
+        const sw = strokeCol ? el.strokeWidth ?? 1.5 : 0;
+
         if (el.shapeKind === "line") {
           page.drawRectangle({
             x,
             y: yTop - Math.max(3, h),
             width: w,
             height: Math.max(3, h),
-            color: fillCol ?? crimson,
+            color: fillCol ?? hexToRgb(slide.accentColor || "#B81D24"),
+            opacity,
+          });
+        } else if (el.shapeKind === "circle") {
+          page.drawEllipse({
+            x: x + w / 2,
+            y: yTop - h / 2,
+            xScale: w / 2,
+            yScale: h / 2,
+            color: fillCol,
+            borderColor: strokeCol,
+            borderWidth: sw,
+            opacity: fillCol ? opacity : 0,
+            borderOpacity: strokeCol ? opacity : 0,
           });
         } else {
           page.drawRectangle({
@@ -688,32 +867,94 @@ export async function exportMoonSlideToPdf(
             height: h,
             color: fillCol,
             borderColor: strokeCol,
-            borderWidth: strokeCol ? 1.2 : 0,
+            borderWidth: sw,
+            opacity: fillCol ? opacity : 0,
+            borderOpacity: strokeCol ? opacity : 0,
           });
         }
-      } else if (el.type === "text" && el.content) {
-        const fontSize = (el.fontSize || 20) * 0.85;
-        const font = el.fontWeight === "bold" || el.fontWeight === "semibold" ? fontBold : fontRegular;
-        const col = hexToRgb(el.color || "#1C1917");
-        const rawLines = el.content.replace(/[^\x20-\x7E\n]/g, " ").split("\n");
-        let curY = yTop - fontSize - 4;
+      }
+
+      if (el.type === "text") {
+        const fillCol = el.fill ? hexToRgb(el.fill) : undefined;
+        const strokeCol = el.stroke ? hexToRgb(el.stroke) : undefined;
+        const sw = strokeCol ? el.strokeWidth ?? 1.5 : 0;
+        if (fillCol || strokeCol) {
+          page.drawRectangle({
+            x,
+            y: yTop - h,
+            width: w,
+            height: h,
+            color: fillCol,
+            borderColor: strokeCol,
+            borderWidth: sw,
+            opacity: fillCol ? opacity : 0,
+            borderOpacity: strokeCol ? opacity : 0,
+          });
+        }
+      }
+
+      if ((el.type === "text" || el.type === "shape") && el.content && el.content.trim()) {
+        const pad = el.padding ?? (el.fill || el.stroke ? 8 : 2);
+        const fontSize = (el.fontSize || (el.type === "shape" ? 16 : 20)) * 0.85;
+        const isBold =
+          el.fontWeight === "bold" ||
+          el.fontWeight === "extrabold" ||
+          el.fontWeight === "semibold";
+        const font = isBold
+          ? el.italic
+            ? fontBoldOblique
+            : fontBold
+          : el.italic
+          ? fontOblique
+          : fontRegular;
+        const col = hexToRgb(el.color || slide.textColor || "#1C1917");
+        const rawText =
+          el.textTransform === "uppercase"
+            ? el.content.toUpperCase()
+            : el.textTransform === "lowercase"
+            ? el.content.toLowerCase()
+            : el.content;
+        const rawLines = sanitizePdfText(rawText).split("\n");
+        const availW = Math.max(20, w - pad * 2);
+        const lineStep = fontSize * (el.lineHeight ?? 1.35);
+
+        const wrapped: string[] = [];
         for (const para of rawLines) {
           const words = para.split(" ");
           let line = "";
           for (const word of words) {
             const test = line ? `${line} ${word}` : word;
-            if (font.widthOfTextAtSize(test, fontSize) > w && line) {
-              page.drawText(line, { x, y: curY, size: fontSize, font, color: col });
-              curY -= fontSize * 1.38;
+            if (font.widthOfTextAtSize(test, fontSize) > availW && line) {
+              wrapped.push(line);
               line = word;
             } else {
               line = test;
             }
           }
-          if (line) {
-            page.drawText(line, { x, y: curY, size: fontSize, font, color: col });
+          wrapped.push(line);
+        }
+
+        const totalH = wrapped.length * lineStep;
+        let curY = yTop - pad - fontSize;
+        if (el.verticalAlign === "middle" || (el.type === "shape" && !el.verticalAlign)) {
+          curY = yTop - (h - totalH) / 2 - fontSize * 0.85;
+        } else if (el.verticalAlign === "bottom") {
+          curY = yTop - h + pad + totalH - fontSize;
+        }
+
+        const align = el.align || (el.type === "shape" ? "center" : "left");
+        for (const ln of wrapped) {
+          if (ln) {
+            const lw = font.widthOfTextAtSize(ln, fontSize);
+            const lx =
+              align === "center"
+                ? x + (w - lw) / 2
+                : align === "right"
+                ? x + w - pad - lw
+                : x + pad;
+            page.drawText(ln, { x: lx, y: curY, size: fontSize, font, color: col, opacity });
           }
-          curY -= fontSize * 1.42;
+          curY -= lineStep;
         }
       }
     }

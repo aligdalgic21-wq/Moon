@@ -15,13 +15,8 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import type {
-  MoonDocData,
-  MoonSheetWorkbookData,
-  MoonSlideDeckData,
-  WorkspaceFile,
-} from "../types/workspace";
-import { DOC_TEMPLATES, SHEET_TEMPLATES, SLIDE_TEMPLATES } from "../utils/templates";
+import type { WorkspaceFile } from "../types/workspace";
+import { STYLE_TEMPLATES } from "../utils/templates";
 import { MOON_DOC_IMPORT_ACCEPT } from "../utils/docImport";
 import { MOON_SLIDE_IMPORT_ACCEPT } from "../utils/slideImport";
 import { MOON_SHEET_IMPORT_ACCEPT } from "../utils/sheetImport";
@@ -50,18 +45,6 @@ interface SuiteHubViewProps {
   onTogglePin: (id: string) => void;
 }
 
-interface GalleryTemplate {
-  id: string;
-  kind: SuiteKind;
-  title: string;
-  category: string;
-  themeLabel: string;
-  description: string;
-  docData?: MoonDocData;
-  slideData?: MoonSlideDeckData;
-  sheetData?: MoonSheetWorkbookData;
-}
-
 export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
   files,
   onBackToLibrary,
@@ -79,7 +62,6 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
   const [search, setSearch] = useState("");
   const [fileFilter, setFileFilter] = useState<"all" | SuiteKind>("all");
   const [templateFilter, setTemplateFilter] = useState<"all" | SuiteKind>("all");
-  const [slideSizeFilter, setSlideSizeFilter] = useState<"all" | "short" | "medium" | "full">("all");
   const [importBusyKind, setImportBusyKind] = useState<SuiteKind | "auto" | null>(null);
   const [importNotice, setImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const docImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -155,53 +137,6 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
       });
   }, [files, fileFilter, search]);
 
-  const allTemplates = useMemo<GalleryTemplate[]>(
-    () => [
-      ...DOC_TEMPLATES.map((t) => ({
-        id: t.id,
-        kind: "doc" as const,
-        title: t.name,
-        category: t.category,
-        themeLabel: t.themeLabel,
-        description: t.description,
-        docData: t.data,
-      })),
-      ...SLIDE_TEMPLATES.map((t) => ({
-        id: t.id,
-        kind: "slide" as const,
-        title: t.name,
-        category: t.category,
-        themeLabel: t.themeLabel,
-        description: t.description,
-        slideData: t.data,
-      })),
-      ...SHEET_TEMPLATES.map((t) => ({
-        id: t.id,
-        kind: "sheet" as const,
-        title: t.name,
-        category: t.category,
-        themeLabel: t.themeLabel,
-        description: t.description,
-        sheetData: t.data,
-      })),
-    ],
-    []
-  );
-
-  const visibleTemplates = useMemo(() => {
-    const byKind =
-      templateFilter === "all"
-        ? allTemplates
-        : allTemplates.filter((t) => t.kind === templateFilter);
-    if (templateFilter !== "slide" || slideSizeFilter === "all") return byKind;
-    return byKind.filter((t) => {
-      const count = t.slideData?.slides.length ?? 0;
-      if (slideSizeFilter === "short") return count >= 1 && count <= 3;
-      if (slideSizeFilter === "medium") return count >= 4 && count <= 6;
-      return count >= 7;
-    });
-  }, [allTemplates, templateFilter, slideSizeFilter]);
-
   const kindBadge = (kind: SuiteKind) => {
     if (kind === "doc") {
       return {
@@ -257,6 +192,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
         onChange={(e) => void handleAutoImportChange(e)}
         className="hidden"
       />
+
       {/* Studio Header */}
       <div className="border-b border-[#E2E6EE] bg-white">
         <div className="mx-auto max-w-6xl px-6 py-7">
@@ -429,8 +365,8 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
         </div>
       </div>
 
-      {/* Main Container: Saved Suite Files + Templates */}
-      <div className="mx-auto max-w-6xl px-6 py-8 space-y-10">
+      {/* Main Container: Saved Suite Files + Unified Style Templates */}
+      <div className="mx-auto max-w-6xl space-y-10 px-6 py-8">
         {/* Saved Docs, Slides & Sheets */}
         <section>
           <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -558,32 +494,29 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
           )}
         </section>
 
-        {/* Full Classic Suite Templates Gallery (32 Templates) */}
+        {/* Unified Zero-Text Style Templates Gallery */}
         <section>
           <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h2 className="text-base font-bold text-[#0F172A]">{t("suite.templatesGallery")}</h2>
               <p className="text-xs text-[#64748B]">
-                Start fast with {DOC_TEMPLATES.length} MoonDoc, {SLIDE_TEMPLATES.length} MoonSlide
-                (1–10 slides), and {SHEET_TEMPLATES.length} MoonSheet templates.
+                {STYLE_TEMPLATES.length} clean, text-free style templates — each style applies
+                consistently to every Doc page, Slide, and Sheet you open with it.
               </p>
             </div>
             <div className="flex flex-wrap rounded-full border border-[#DCE1EA] bg-white p-0.5 text-xs">
               {(
                 [
-                  { id: "all", label: `${t("common.all")} (${allTemplates.length})` },
-                  { id: "doc", label: `${t("suite.docs")} (${DOC_TEMPLATES.length})` },
-                  { id: "slide", label: `${t("suite.slides")} (${SLIDE_TEMPLATES.length})` },
-                  { id: "sheet", label: `${t("suite.sheets")} (${SHEET_TEMPLATES.length})` },
+                  { id: "all", label: `${t("common.all")} (${STYLE_TEMPLATES.length})` },
+                  { id: "doc", label: `${t("suite.docs")} (${STYLE_TEMPLATES.length})` },
+                  { id: "slide", label: `${t("suite.slides")} (${STYLE_TEMPLATES.length})` },
+                  { id: "sheet", label: `${t("suite.sheets")} (${STYLE_TEMPLATES.length})` },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => {
-                    setTemplateFilter(tab.id);
-                    setSlideSizeFilter("all");
-                  }}
+                  onClick={() => setTemplateFilter(tab.id)}
                   className={`rounded-full px-3 py-1 font-semibold transition ${
                     templateFilter === tab.id
                       ? "bg-[#2563EB] text-white"
@@ -596,69 +529,90 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
             </div>
           </div>
 
-          {templateFilter === "slide" && (
-            <div className="mb-4 flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="mr-1 font-semibold text-[#64748B]">{t("suite.deckLength")}</span>
-              {(
-                [
-                  { id: "all", label: "All Sizes (1–10)" },
-                  { id: "short", label: "Short (1–3 slides)" },
-                  { id: "medium", label: "Medium (4–6 slides)" },
-                  { id: "full", label: "Full Decks (7–10 slides)" },
-                ] as const
-              ).map((sz) => (
-                <button
-                  key={sz.id}
-                  type="button"
-                  onClick={() => setSlideSizeFilter(sz.id)}
-                  className={`rounded-full border px-3 py-1 font-semibold transition ${
-                    slideSizeFilter === sz.id
-                      ? "border-[#D97706] bg-[#FFFBEB] text-[#B45309]"
-                      : "border-[#DCE1EA] bg-white text-[#64748B] hover:border-[#D97706]"
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {STYLE_TEMPLATES.map((tpl) => {
+              const previewMode = templateFilter === "all" ? "suite" : templateFilter;
+              const singleKind = templateFilter !== "all" ? templateFilter : null;
+
+              return (
+                <div
+                  key={tpl.id}
+                  onClick={
+                    singleKind ? () => onCreateFromTemplate(singleKind, tpl.id) : undefined
+                  }
+                  className={`group flex flex-col overflow-hidden rounded-2xl border border-[#E2E6EE] bg-white text-left shadow-2xs transition hover:-translate-y-0.5 hover:border-[#93C5FD] hover:shadow-md ${
+                    singleKind ? "cursor-pointer" : ""
                   }`}
                 >
-                  {sz.label}
-                </button>
-              ))}
-            </div>
-          )}
+                  <TemplatePreview template={tpl} mode={previewMode} />
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleTemplates.map((tpl) => {
-              const badge = kindBadge(tpl.kind);
-              return (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => onCreateFromTemplate(tpl.kind, tpl.id)}
-                  className="group flex flex-col overflow-hidden rounded-2xl border border-[#E2E6EE] bg-white text-left shadow-2xs transition hover:-translate-y-0.5 hover:border-[#93C5FD] hover:shadow-md"
-                >
-                  <TemplatePreview
-                    kind={tpl.kind}
-                    templateId={tpl.id}
-                    docData={tpl.docData}
-                    slideData={tpl.slideData}
-                    sheetData={tpl.sheetData}
-                  />
                   <div className="flex flex-1 flex-col justify-between p-4">
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.box}`}
-                        >
-                          {badge.label}
+                        <span className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[10px] font-bold text-[#475569]">
+                          {tpl.category}
                         </span>
-                        <span className="text-[10px] font-semibold text-[#94A3B8]">
-                          {tpl.themeLabel}
+                        <div className="flex items-center gap-1" title="Style palette">
+                          {[tpl.pageBg, tpl.surfaceBg, tpl.accentColor, tpl.secondaryAccent].map(
+                            (sw, idx) => (
+                              <span
+                                key={idx}
+                                className="h-3 w-3 rounded-full border border-black/15"
+                                style={{ backgroundColor: sw }}
+                              />
+                            )
+                          )}
+                        </div>
+                      </div>
+                      <h3 className="mt-2 text-sm font-bold text-[#0F172A]">{tpl.name}</h3>
+                      <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[#64748B]">
+                        {tpl.description}
+                      </p>
+                      <div className="mt-2 text-[10px] font-semibold text-[#94A3B8]">
+                        {tpl.headingFont} · {tpl.bodyFont}
+                      </div>
+                    </div>
+
+                    {/* Launch Buttons */}
+                    {singleKind ? (
+                      <div className="mt-3.5 pt-2.5 border-t border-[#F1F5F9]">
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] group-hover:underline">
+                          Open in{" "}
+                          {singleKind === "doc"
+                            ? "MoonDoc"
+                            : singleKind === "slide"
+                            ? "MoonSlide"
+                            : "MoonSheet"}
+                          <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
                         </span>
                       </div>
-                      <h3 className="mt-2 text-sm font-bold text-[#0F172A] group-hover:text-[#1D4ED8]">
-                        {tpl.title}
-                      </h3>
-                      <p className="mt-1 line-clamp-2 text-xs text-[#64748B]">{tpl.description}</p>
-                    </div>
+                    ) : (
+                      <div className="mt-3.5 grid grid-cols-3 gap-1.5 border-t border-[#F1F5F9] pt-3">
+                        <button
+                          type="button"
+                          onClick={() => onCreateFromTemplate("doc", tpl.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] py-1.5 text-[11px] font-bold text-[#1D4ED8] transition hover:bg-[#DBEAFE]"
+                        >
+                          <FileText className="h-3 w-3" /> Doc
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCreateFromTemplate("slide", tpl.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] py-1.5 text-[11px] font-bold text-[#B45309] transition hover:bg-[#FEF3C7]"
+                        >
+                          <Presentation className="h-3 w-3" /> Slide
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCreateFromTemplate("sheet", tpl.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] py-1.5 text-[11px] font-bold text-[#047857] transition hover:bg-[#D1FAE5]"
+                        >
+                          <FileSpreadsheet className="h-3 w-3" /> Sheet
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

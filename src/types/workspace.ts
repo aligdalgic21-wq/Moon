@@ -31,12 +31,95 @@ export interface WorkspaceFile {
   data: unknown;
 }
 
+export type TemplateChromeStyle =
+  | "none"
+  | "top-bar"
+  | "left-stripe"
+  | "double-bar"
+  | "bottom-bar"
+  | "frame"
+  | "corner-accent";
+
+export type CanvasPattern = "none" | "dots" | "grid" | "lines";
+
+export type ElementShadowPreset = "none" | "sm" | "md" | "lg";
+
+export type BorderLineStyle = "solid" | "dashed" | "dotted" | "double";
+
+export interface StyleTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  isDark: boolean;
+  pageBg: string;
+  pageBgEnd?: string;
+  pageBgAngle?: number;
+  pagePattern?: CanvasPattern;
+  surfaceBg: string;
+  borderColor: string;
+  accentColor: string;
+  secondaryAccent: string;
+  textColor: string;
+  mutedColor: string;
+  headingColor: string;
+  headingFont: string;
+  bodyFont: string;
+  chromeStyle: TemplateChromeStyle;
+  chromeThickness: number;
+  borderRadius: number;
+  sheetHeaderBg: string;
+  sheetHeaderText: string;
+  sheetZebraBg: string;
+  sheetGridColor: string;
+  sheetChartPalette: SheetChartPaletteId;
+}
+
+export interface MoonDocStyle {
+  templateId?: string;
+  pageBg?: string;
+  pageBgEnd?: string;
+  pageBgAngle?: number;
+  pagePattern?: CanvasPattern;
+  pageBorderColor?: string;
+  pageBorderWidth?: number;
+  pageBorderStyle?: BorderLineStyle;
+  pageRadius?: number;
+  pageShadow?: ElementShadowPreset;
+  chromeStyle?: TemplateChromeStyle;
+  chromeColor?: string;
+  chromeSecondaryColor?: string;
+  chromeThickness?: number;
+  headingFont?: string;
+  headingColor?: string;
+  headingUnderline?: boolean;
+  textColor?: string;
+  mutedColor?: string;
+  lineHeight?: number;
+  letterSpacing?: number;
+  paragraphSpacing?: number;
+  calloutBg?: string;
+  calloutBorderColor?: string;
+  calloutTextColor?: string;
+  calloutRadius?: number;
+  tableHeaderBg?: string;
+  tableHeaderText?: string;
+  tableBorderColor?: string;
+  tableZebraBg?: string;
+  dividerColor?: string;
+  headerFooterAlign?: "left" | "center" | "right";
+}
+
 export interface MoonDocData {
   html: string;
+  /** Optional multi-page array; every page inherits docStyle */
+  pages?: string[];
   fontFamily: string;
   fontSize: string;
   accentColor?: string;
   themeName?: string;
+  templateId?: string;
+  docStyle?: MoonDocStyle;
   pageSize: "letter" | "a4";
   orientation: "portrait" | "landscape";
   margins: "normal" | "narrow" | "wide";
@@ -59,6 +142,16 @@ export type SlideLayout =
   | "section"
   | "blank";
 
+export type SlideShapeKind =
+  | "rect"
+  | "rounded"
+  | "circle"
+  | "line"
+  | "callout"
+  | "pill"
+  | "triangle"
+  | "diamond";
+
 export interface SlideElement {
   id: string;
   type: "text" | "shape" | "image";
@@ -70,28 +163,107 @@ export interface SlideElement {
   placeholder?: string;
   fontFamily?: string;
   fontSize?: number;
-  fontWeight?: "normal" | "semibold" | "bold";
+  fontWeight?: "light" | "normal" | "medium" | "semibold" | "bold" | "extrabold";
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  textTransform?: "none" | "uppercase" | "lowercase" | "capitalize";
   align?: "left" | "center" | "right";
+  verticalAlign?: "top" | "middle" | "bottom";
+  lineHeight?: number;
+  letterSpacing?: number;
   color?: string;
   fill?: string;
+  fillEnd?: string;
+  fillAngle?: number;
   stroke?: string;
-  shapeKind?: "rect" | "rounded" | "circle" | "line" | "callout";
+  strokeWidth?: number;
+  strokeStyle?: BorderLineStyle;
+  borderRadius?: number;
+  padding?: number;
+  opacity?: number; // 0.1..1
+  rotation?: number; // degrees -180..180
+  shadow?: ElementShadowPreset;
+  shapeKind?: SlideShapeKind;
   imageUrl?: string;
+  objectFit?: "cover" | "contain" | "fill";
+}
+
+export interface SlideDeckStyle {
+  templateId?: string;
+  themeName?: string;
+  isDark?: boolean;
+  background: string;
+  backgroundEnd?: string;
+  backgroundAngle?: number;
+  pattern?: CanvasPattern;
+  chromeStyle: TemplateChromeStyle;
+  accentColor: string;
+  secondaryAccent: string;
+  chromeThickness: number;
+  borderColor?: string;
+  borderWidth?: number;
+  surfaceBg: string;
+  surfaceBorder: string;
+  headingColor: string;
+  textColor: string;
+  mutedColor: string;
+  headingFont: string;
+  bodyFont: string;
+  borderRadius: number;
 }
 
 export interface MoonSlideItem {
   id: string;
   layout: SlideLayout;
   background: string;
+  backgroundEnd?: string;
+  backgroundAngle?: number;
+  pattern?: CanvasPattern;
   accentBar?: boolean;
+  chromeStyle?: TemplateChromeStyle;
+  accentColor?: string;
+  secondaryAccent?: string;
+  chromeThickness?: number;
+  borderColor?: string;
+  borderWidth?: number;
+  surfaceBg?: string;
+  surfaceBorder?: string;
+  headingColor?: string;
+  textColor?: string;
+  mutedColor?: string;
+  headingFont?: string;
+  bodyFont?: string;
+  borderRadius?: number;
   notes: string;
   transition: "none" | "fade" | "slide";
   elements: SlideElement[];
 }
 
 export interface MoonSlideDeckData {
-  theme: "crimson-classic" | "porcelain-minimal" | "editorial-dark" | "ivory-studio";
+  theme: string;
+  templateId?: string;
+  deckStyle?: SlideDeckStyle;
   slides: MoonSlideItem[];
+}
+
+export interface SheetWorkbookStyle {
+  templateId?: string;
+  themeName?: string;
+  isDark?: boolean;
+  canvasBg: string;
+  surfaceBg: string;
+  headerBg: string;
+  headerText: string;
+  accentColor: string;
+  secondaryAccent: string;
+  textColor: string;
+  mutedColor: string;
+  gridBorderColor: string;
+  fontFamily: string;
+  showZebraRows?: boolean;
+  highlightRow1?: boolean;
+  chartPalette?: SheetChartPaletteId;
 }
 
 export interface SheetCellFormat {
@@ -153,6 +325,8 @@ export interface MoonSheetTab {
 
 export interface MoonSheetWorkbookData {
   activeTabId: string;
+  templateId?: string;
+  sheetStyle?: SheetWorkbookStyle;
   tabs: MoonSheetTab[];
 }
 

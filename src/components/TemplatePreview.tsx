@@ -1,283 +1,408 @@
-import React, { useMemo } from "react";
-import type {
-  MoonDocData,
-  MoonSheetWorkbookData,
-  MoonSlideDeckData,
-  WorkspaceFileKind,
-} from "../types/workspace";
-import { cellKey, evaluateCell, formatCellValue, type EvalResult } from "../utils/sheetEngine";
-import { formatFontStack } from "../utils/fonts";
+import React from "react";
+import type { StyleTemplate } from "../types/workspace";
+import {
+  buildSurfaceBackgroundStyle,
+  getChromeDecorationLayers,
+  hexToRgba,
+} from "../utils/canvasStyles";
+
+export type TemplatePreviewMode = "suite" | "doc" | "slide" | "sheet";
 
 interface TemplatePreviewProps {
-  kind: WorkspaceFileKind;
-  templateId: string;
-  docData?: MoonDocData;
-  slideData?: MoonSlideDeckData;
-  sheetData?: MoonSheetWorkbookData;
+  template: StyleTemplate;
+  mode?: TemplatePreviewMode;
 }
 
+/**
+ * Pure visual, 100% text-free style previews showing how one StyleTemplate
+ * harmonizes across MoonDoc pages, MoonSlide canvases, and MoonSheet grids.
+ */
 export const TemplatePreview: React.FC<TemplatePreviewProps> = ({
-  kind,
-  templateId,
-  docData,
-  slideData,
-  sheetData,
+  template,
+  mode = "suite",
 }) => {
-  if (kind === "doc" && docData) {
-    return <DocMiniPreview data={docData} />;
-  }
-  if (kind === "slide" && slideData) {
-    return <SlideMiniPreview data={slideData} />;
-  }
-  if (kind === "sheet" && sheetData) {
-    return <SheetMiniPreview data={sheetData} />;
-  }
-  return <PdfMiniPreview templateId={templateId} />;
+  if (mode === "doc") return <DocStyleMini tpl={template} />;
+  if (mode === "slide") return <SlideStyleMini tpl={template} />;
+  if (mode === "sheet") return <SheetStyleMini tpl={template} />;
+  return <UnifiedSuiteStyleMini tpl={template} />;
 };
 
-const DocMiniPreview: React.FC<{ data: MoonDocData }> = ({ data }) => (
-  <div className="relative flex h-44 w-full items-start justify-center overflow-hidden bg-[#F2ECEC] px-4 pt-3.5">
-    <div className="relative h-full w-full max-w-[236px] overflow-hidden rounded-t-md border border-b-0 border-[#DCD3D3] bg-white shadow-sm">
-      <div className="h-1.5 w-full" style={{ backgroundColor: data.accentColor || "#1D4E89" }} />
-      {data.headerText && (
-        <div className="border-b border-[#F4EEEE] px-3 py-1 text-[6px] font-medium text-[#78716C]">
-          {data.headerText}
+const ChromeLayers: React.FC<{ tpl: StyleTemplate; scale: number }> = ({ tpl, scale }) => {
+  const layers = getChromeDecorationLayers({
+    chromeStyle: tpl.chromeStyle,
+    primaryColor: tpl.accentColor,
+    secondaryColor: tpl.secondaryAccent,
+    thickness: tpl.chromeThickness,
+    scale,
+  });
+  return (
+    <>
+      {layers.map((l) => (
+        <div key={l.key} style={l.style} />
+      ))}
+    </>
+  );
+};
+
+const UnifiedSuiteStyleMini: React.FC<{ tpl: StyleTemplate }> = ({ tpl }) => {
+  const bgStyle = buildSurfaceBackgroundStyle({
+    bg: tpl.pageBg,
+    bgEnd: tpl.pageBgEnd,
+    angle: tpl.pageBgAngle ?? 135,
+    pattern: tpl.pagePattern ?? "none",
+    scale: 0.4,
+  });
+
+  return (
+    <div
+      className="relative flex h-44 w-full items-center justify-center overflow-hidden px-4 py-3.5"
+      style={{
+        backgroundColor: tpl.isDark ? "#0B0F19" : "#EDF1F7",
+      }}
+    >
+      {/* Back Left: Mini Doc Page */}
+      <div
+        className="relative -mr-5 mt-2 h-32 w-24 shrink-0 overflow-hidden shadow-md"
+        style={{
+          ...bgStyle,
+          border: `1px solid ${tpl.borderColor}`,
+          borderRadius: `${Math.min(8, tpl.borderRadius)}px`,
+        }}
+      >
+        <ChromeLayers tpl={tpl} scale={0.45} />
+        <div className="relative z-10 space-y-1.5 px-3 pt-4">
+          <div
+            className="h-2 w-12 rounded-full"
+            style={{ backgroundColor: tpl.headingColor }}
+          />
+          <div
+            className="h-0.5 w-full rounded-full"
+            style={{ backgroundColor: hexToRgba(tpl.accentColor, 0.35) }}
+          />
+          <div className="space-y-1 pt-0.5">
+            <div
+              className="h-1 w-full rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.25) }}
+            />
+            <div
+              className="h-1 w-5/6 rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.2) }}
+            />
+            <div
+              className="h-1 w-2/3 rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.2) }}
+            />
+          </div>
+          <div
+            className="mt-2 h-6 w-full rounded-xs border-l-2"
+            style={{
+              backgroundColor: tpl.surfaceBg,
+              borderLeftColor: tpl.accentColor,
+            }}
+          />
+          <div className="space-y-1 pt-1">
+            <div
+              className="h-1 w-full rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.2) }}
+            />
+            <div
+              className="h-1 w-4/5 rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.16) }}
+            />
+          </div>
         </div>
-      )}
-      <div className="relative h-full w-full overflow-hidden">
-        <div
-          className="moon-doc-canvas pointer-events-none origin-top-left px-6 py-4"
-          style={
-            {
-              width: "275%",
-              transform: "scale(0.36)",
-              fontFamily: formatFontStack(data.fontFamily || "Inter"),
-              fontSize: "14px",
-              "--doc-accent": data.accentColor || "#2B579A",
-            } as React.CSSProperties
-          }
-          dangerouslySetInnerHTML={{ __html: data.html }}
-        />
       </div>
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-white via-white/75 to-transparent" />
+
+      {/* Center Front: Mini 16:9 Slide */}
+      <div
+        className="relative z-10 aspect-video w-40 shrink-0 overflow-hidden shadow-lg"
+        style={{
+          ...bgStyle,
+          border: `1px solid ${tpl.borderColor}`,
+          borderRadius: `${Math.min(10, tpl.borderRadius)}px`,
+        }}
+      >
+        <ChromeLayers tpl={tpl} scale={0.5} />
+        <div className="relative z-10 flex h-full flex-col justify-between p-3.5 pt-4">
+          <div className="space-y-1.5">
+            <div
+              className="h-2.5 w-20 rounded-full"
+              style={{ backgroundColor: tpl.headingColor }}
+            />
+            <div
+              className="h-1 w-8 rounded-full"
+              style={{ backgroundColor: tpl.accentColor }}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div
+              className="h-8 rounded-xs border"
+              style={{
+                backgroundColor: tpl.surfaceBg,
+                borderColor: tpl.borderColor,
+              }}
+            />
+            <div
+              className="h-8 rounded-xs border"
+              style={{
+                backgroundColor: tpl.isDark ? hexToRgba(tpl.accentColor, 0.14) : tpl.pageBg,
+                borderColor: tpl.borderColor,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Back Right: Mini Sheet Grid */}
+      <div
+        className="relative -ml-5 mt-3 h-28 w-24 shrink-0 overflow-hidden shadow-md"
+        style={{
+          backgroundColor: tpl.pageBg,
+          border: `1px solid ${tpl.borderColor}`,
+          borderRadius: `${Math.min(8, tpl.borderRadius)}px`,
+        }}
+      >
+        <div
+          className="h-3.5 w-full"
+          style={{ backgroundColor: tpl.sheetHeaderBg }}
+        />
+        <div
+          className="h-3 w-full border-b"
+          style={{
+            backgroundColor: hexToRgba(tpl.accentColor, tpl.isDark ? 0.25 : 0.12),
+            borderColor: tpl.sheetGridColor,
+          }}
+        />
+        <div className="grid grid-cols-3">
+          {Array.from({ length: 15 }).map((_, idx) => {
+            const row = Math.floor(idx / 3);
+            const isZebra = row % 2 === 1;
+            const isSelected = idx === 4;
+            return (
+              <div
+                key={idx}
+                className="h-4 border-b border-r"
+                style={{
+                  backgroundColor: isZebra ? tpl.sheetZebraBg : tpl.pageBg,
+                  borderColor: tpl.sheetGridColor,
+                  boxShadow: isSelected ? `inset 0 0 0 1.5px ${tpl.accentColor}` : undefined,
+                }}
+              />
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const DocStyleMini: React.FC<{ tpl: StyleTemplate }> = ({ tpl }) => {
+  const bgStyle = buildSurfaceBackgroundStyle({
+    bg: tpl.pageBg,
+    bgEnd: tpl.pageBgEnd,
+    angle: tpl.pageBgAngle ?? 135,
+    pattern: tpl.pagePattern ?? "none",
+    scale: 0.45,
+  });
+
+  return (
+    <div
+      className="relative flex h-44 w-full items-start justify-center overflow-hidden px-5 pt-3.5"
+      style={{ backgroundColor: tpl.isDark ? "#0B0F19" : "#EDF1F7" }}
+    >
+      <div
+        className="relative h-full w-full max-w-[210px] overflow-hidden rounded-t-md border border-b-0 shadow-md"
+        style={{
+          ...bgStyle,
+          borderColor: tpl.borderColor,
+          borderTopLeftRadius: `${Math.min(10, tpl.borderRadius)}px`,
+          borderTopRightRadius: `${Math.min(10, tpl.borderRadius)}px`,
+        }}
+      >
+        <ChromeLayers tpl={tpl} scale={0.65} />
+        <div className="relative z-10 space-y-2.5 px-6 pt-6">
+          <div className="space-y-1.5">
+            <div
+              className="h-3 w-28 rounded-full"
+              style={{ backgroundColor: tpl.headingColor }}
+            />
+            <div
+              className="h-0.5 w-full rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.accentColor, 0.3) }}
+            />
+          </div>
+          <div className="space-y-1">
+            <div
+              className="h-1.5 w-full rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.24) }}
+            />
+            <div
+              className="h-1.5 w-11/12 rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.18) }}
+            />
+            <div
+              className="h-1.5 w-3/4 rounded-full"
+              style={{ backgroundColor: hexToRgba(tpl.textColor, 0.18) }}
+            />
+          </div>
+          <div
+            className="h-8 w-full rounded-r-sm border-l-3"
+            style={{
+              backgroundColor: tpl.surfaceBg,
+              borderLeftColor: tpl.accentColor,
+            }}
+          />
+          <div
+            className="overflow-hidden rounded-xs border"
+            style={{ borderColor: tpl.borderColor }}
+          >
+            <div
+              className="h-3 w-full"
+              style={{ backgroundColor: tpl.surfaceBg }}
+            />
+            <div
+              className="grid grid-cols-3 border-t"
+              style={{ borderColor: tpl.borderColor }}
+            >
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-3 border-b border-r"
+                  style={{ borderColor: tpl.borderColor }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SlideStyleMini: React.FC<{ tpl: StyleTemplate }> = ({ tpl }) => {
+  const bgStyle = buildSurfaceBackgroundStyle({
+    bg: tpl.pageBg,
+    bgEnd: tpl.pageBgEnd,
+    angle: tpl.pageBgAngle ?? 135,
+    pattern: tpl.pagePattern ?? "none",
+    scale: 0.5,
+  });
+
+  return (
+    <div
+      className="relative flex h-44 w-full items-center justify-center overflow-hidden p-3.5"
+      style={{ backgroundColor: tpl.isDark ? "#0B0F19" : "#EDF1F7" }}
+    >
+      <div
+        className="relative aspect-video w-full max-w-[264px] overflow-hidden shadow-md"
+        style={{
+          ...bgStyle,
+          border: `1px solid ${tpl.borderColor}`,
+          borderRadius: `${Math.min(10, tpl.borderRadius)}px`,
+        }}
+      >
+        <ChromeLayers tpl={tpl} scale={0.65} />
+        <div className="relative z-10 flex h-full flex-col justify-between p-5 pt-6">
+          <div className="space-y-2">
+            <div
+              className="h-3.5 w-32 rounded-full"
+              style={{ backgroundColor: tpl.headingColor }}
+            />
+            <div
+              className="h-1 w-12 rounded-full"
+              style={{ backgroundColor: tpl.accentColor }}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div
+              className="h-14 border"
+              style={{
+                backgroundColor: tpl.surfaceBg,
+                borderColor: tpl.borderColor,
+                borderRadius: `${Math.min(8, tpl.borderRadius)}px`,
+              }}
+            />
+            <div
+              className="h-14 border"
+              style={{
+                backgroundColor: tpl.isDark ? hexToRgba(tpl.accentColor, 0.14) : tpl.pageBg,
+                borderColor: tpl.borderColor,
+                borderRadius: `${Math.min(8, tpl.borderRadius)}px`,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SheetStyleMini: React.FC<{ tpl: StyleTemplate }> = ({ tpl }) => (
+  <div
+    className="relative flex h-44 w-full items-start justify-center overflow-hidden px-4 pt-3.5"
+    style={{ backgroundColor: tpl.isDark ? "#0B0F19" : "#EDF1F7" }}
+  >
+    <div
+      className="h-full w-full overflow-hidden rounded-t-md border border-b-0 shadow-md"
+      style={{
+        backgroundColor: tpl.pageBg,
+        borderColor: tpl.borderColor,
+      }}
+    >
+      <div
+        className="h-1 w-full"
+        style={{
+          background: `linear-gradient(90deg, ${tpl.accentColor} 0%, ${tpl.secondaryAccent} 100%)`,
+        }}
+      />
+      <div
+        className="grid grid-cols-5 border-b"
+        style={{
+          backgroundColor: tpl.sheetHeaderBg,
+          borderColor: tpl.sheetGridColor,
+        }}
+      >
+        {Array.from({ length: 5 }).map((_, c) => (
+          <div
+            key={c}
+            className="h-5 border-r"
+            style={{ borderColor: hexToRgba(tpl.sheetHeaderText, 0.2) }}
+          />
+        ))}
+      </div>
+      <div
+        className="grid grid-cols-5 border-b"
+        style={{
+          backgroundColor: hexToRgba(tpl.accentColor, tpl.isDark ? 0.24 : 0.12),
+          borderColor: tpl.sheetGridColor,
+        }}
+      >
+        {Array.from({ length: 5 }).map((_, c) => (
+          <div
+            key={c}
+            className="h-5 border-r"
+            style={{ borderColor: tpl.sheetGridColor }}
+          />
+        ))}
+      </div>
+      <div className="grid grid-cols-5">
+        {Array.from({ length: 25 }).map((_, idx) => {
+          const r = Math.floor(idx / 5);
+          const isZebra = r % 2 === 1;
+          const isFocus = idx === 6;
+          return (
+            <div
+              key={idx}
+              className="h-5 border-b border-r"
+              style={{
+                backgroundColor: isZebra ? tpl.sheetZebraBg : tpl.pageBg,
+                borderColor: tpl.sheetGridColor,
+                boxShadow: isFocus ? `inset 0 0 0 1.5px ${tpl.accentColor}` : undefined,
+              }}
+            />
+          );
+        })}
+      </div>
     </div>
   </div>
 );
-
-const SlideMiniPreview: React.FC<{ data: MoonSlideDeckData }> = ({ data }) => {
-  const slide = data.slides[0];
-  if (!slide) return null;
-
-  return (
-    <div className="relative flex h-44 w-full items-center justify-center overflow-hidden bg-[#F2ECEC] p-3.5">
-      <div
-        className="relative aspect-video w-full max-w-[264px] overflow-hidden rounded-md border border-[#D8CECE] shadow-sm"
-        style={{ backgroundColor: slide.background }}
-      >
-        {slide.accentBar && <div className="absolute inset-x-0 top-0 h-1.5 bg-[#B81D24]" />}
-
-        {slide.elements.map((el) => (
-          <div
-            key={el.id}
-            className="pointer-events-none absolute overflow-hidden"
-            style={{
-              left: `${el.x}%`,
-              top: `${el.y}%`,
-              width: `${el.w}%`,
-              height: `${el.h}%`,
-            }}
-          >
-            {el.type === "shape" ? (
-              el.shapeKind === "line" ? (
-                <div
-                  className="h-full w-full rounded-full"
-                  style={{ backgroundColor: el.fill || "#B81D24" }}
-                />
-              ) : (
-                <div
-                  className="h-full w-full"
-                  style={{
-                    backgroundColor: el.fill || "#FDF2F2",
-                    border: el.stroke ? `1px solid ${el.stroke}` : undefined,
-                    borderRadius:
-                      el.shapeKind === "circle"
-                        ? "9999px"
-                        : el.shapeKind === "rounded"
-                        ? "4px"
-                        : "1px",
-                  }}
-                />
-              )
-            ) : el.type === "image" && el.imageUrl ? (
-              <img src={el.imageUrl} alt="" className="h-full w-full object-cover" />
-            ) : (
-              <div
-                className="h-full w-full whitespace-pre-wrap break-words leading-tight"
-                style={{
-                  fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
-                  fontSize: `${Math.max(5.5, (el.fontSize || 20) * 0.29)}px`,
-                  fontWeight:
-                    el.fontWeight === "bold" ? 700 : el.fontWeight === "semibold" ? 600 : 400,
-                  textAlign: el.align || "left",
-                  color: el.color || "#1C1917",
-                }}
-              >
-                {el.content}
-              </div>
-            )}
-          </div>
-        ))}
-
-        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-          {data.slides.length} {data.slides.length === 1 ? "slide" : "slides"}
-        </span>
-      </div>
-    </div>
-  );
-};
-
-const SheetMiniPreview: React.FC<{ data: MoonSheetWorkbookData }> = ({ data }) => {
-  const tab = data.tabs[0];
-
-  const rows = useMemo(() => {
-    if (!tab) return [];
-    const cache = new Map<string, EvalResult>();
-    const out: Array<Array<{ text: string; bg?: string; color?: string; bold?: boolean; align?: string }>> = [];
-    for (let r = 0; r < 7; r++) {
-      const cols = [];
-      let rowHasValue = false;
-      for (let c = 0; c < 4; c++) {
-        const k = cellKey(c, r);
-        const cell = tab.cells[k];
-        const evaluated = evaluateCell(k, tab, new Set(), cache);
-        const text = formatCellValue(evaluated, cell?.format);
-        if (text) rowHasValue = true;
-        cols.push({
-          text,
-          bg: cell?.format?.bg,
-          color: cell?.format?.color,
-          bold: cell?.format?.bold,
-          align: cell?.format?.align || (typeof evaluated === "number" ? "right" : "left"),
-        });
-      }
-      if (rowHasValue || r < 5) out.push(cols);
-    }
-    return out.slice(0, 6);
-  }, [tab]);
-
-  const headerBg = tab?.cells?.A1?.format?.bg || "#EEF8F4";
-  const headerFg = tab?.cells?.A1?.format?.color || "#0D4A36";
-
-  return (
-    <div className="relative flex h-44 w-full items-start justify-center overflow-hidden bg-[#F2ECEC] px-3.5 pt-3.5">
-      <div className="h-full w-full overflow-hidden rounded-t-md border border-b-0 border-[#D8CECE] bg-white shadow-sm">
-        <div
-          className="flex items-center justify-between border-b border-[#E6DEDE] px-2 py-1 text-[8px] font-bold"
-          style={{ backgroundColor: headerBg, color: headerFg }}
-        >
-          <span>{tab?.name || "Sheet 1"}</span>
-          <span className="font-mono-code opacity-75">fx Live</span>
-        </div>
-        <table className="w-full table-fixed border-collapse text-[8px]">
-          <tbody>
-            {rows.map((row, rIdx) => (
-              <tr key={rIdx}>
-                {row.map((cell, cIdx) => (
-                  <td
-                    key={cIdx}
-                    className="truncate border-b border-r border-[#EFEAEA] px-1.5 py-1"
-                    style={{
-                      backgroundColor: cell.bg || "#FFFFFF",
-                      color: cell.color || "#1C1917",
-                      fontWeight: cell.bold ? 700 : 400,
-                      textAlign: (cell.align as "left" | "center" | "right") || "left",
-                    }}
-                  >
-                    {cell.text || "\u00A0"}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-};
-
-const PdfMiniPreview: React.FC<{ templateId: string }> = ({ templateId }) => {
-  const isSignOff = templateId === "pdf-signoff";
-
-  return (
-    <div className="relative flex h-44 w-full items-start justify-center overflow-hidden bg-[#F2ECEC] px-4 pt-3.5">
-      <div className="relative h-full w-full max-w-[236px] overflow-hidden rounded-t-md border border-b-0 border-[#DCD3D3] bg-white shadow-sm">
-        {isSignOff ? (
-          <>
-            <div className="h-1.5 w-full bg-[#B81D24]" />
-            <div className="p-3 space-y-2">
-              <div>
-                <div className="text-[10px] font-extrabold text-[#1C1917]">
-                  Approval &amp; Sign-Off Form
-                </div>
-                <div className="text-[7px] font-semibold text-[#B81D24]">
-                  Document Authorization Record
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                {["Document / Project Title", "Prepared By", "Department"].map((lbl) => (
-                  <div key={lbl}>
-                    <div className="text-[6px] font-bold text-[#78716C]">{lbl}</div>
-                    <div className="mt-0.5 h-3.5 rounded-[2px] border border-[#E6DEDE] bg-[#FAF8F8]" />
-                  </div>
-                ))}
-              </div>
-              <div className="rounded border border-[#E6DEDE] bg-[#FAF8F8] p-2">
-                <div className="flex items-end justify-between gap-2 pt-3">
-                  <div className="flex-1 border-b border-[#78716C] pb-0.5 text-[6px] font-bold text-[#78716C]">
-                    Authorized Signature
-                  </div>
-                  <div className="w-12 border-b border-[#78716C] pb-0.5 text-[6px] font-bold text-[#78716C]">
-                    Date
-                  </div>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center justify-between bg-[#B81D24] px-3 py-1.5 text-white">
-              <span className="text-[8px] font-extrabold tracking-wide">MOON</span>
-              <span className="text-[6px] opacity-85">PDF WORKSPACE</span>
-            </div>
-            <div className="p-3 space-y-2">
-              <div>
-                <div className="text-[10px] font-extrabold text-[#1C1917]">
-                  Moon Sample Document
-                </div>
-                <div className="text-[7px] font-semibold text-[#B81D24]">
-                  Interactive PDF Review &amp; Annotation Packet
-                </div>
-              </div>
-              <div className="space-y-1 text-[6.5px] leading-relaxed text-[#44403C]">
-                <div>1. Add text annotations or review notes on any page.</div>
-                <div>2. Highlight passages or apply solid redaction blocks.</div>
-                <div>3. Sketch signatures or stamp APPROVED badges.</div>
-              </div>
-              <div className="rounded border border-[#F3C6C8] bg-[#FDF2F2] p-2">
-                <div className="text-[6.5px] font-bold text-[#B81D24]">
-                  Interactive Review Packet
-                </div>
-                <div className="mt-0.5 text-[6px] text-[#57534E]">
-                  3 pages · Includes overview &amp; signature test sheet
-                </div>
-              </div>
-            </div>
-            <span className="absolute bottom-1.5 right-1.5 rounded bg-[#1C1917]/75 px-1.5 py-0.5 text-[8px] font-semibold text-white">
-              3 pages
-            </span>
-          </>
-        )}
-      </div>
-    </div>
-  );
-};

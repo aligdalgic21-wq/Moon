@@ -64,7 +64,15 @@ import {
   type AutoFillMode,
   type SheetFunctionSpec,
 } from "../utils/sheetAutocomplete";
-import { createBlankSheetData, SHEET_TEMPLATES, uid } from "../utils/templates";
+import {
+  applyStyleTemplateToSheet,
+  createBlankSheetData,
+  createSheetFromStyleTemplate,
+  STYLE_TEMPLATES,
+  uid,
+} from "../utils/templates";
+import { hexToRgba, isDarkHex } from "../utils/canvasStyles";
+import { formatFontStack } from "../utils/fonts";
 import { triggerFileDownload } from "../utils/pdfExport";
 import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { detectDefaultChartConfig, detectSheetColumns } from "./SheetChartGraphic";
@@ -72,7 +80,7 @@ import { SheetChartCard } from "./SheetChartCard";
 import { SheetChartStudioPanel } from "./SheetChartStudioPanel";
 import { useI18n } from "../i18n";
 
-type SheetRibbonTab = "home" | "formulas" | "charts" | "data" | "file";
+type SheetRibbonTab = "home" | "formulas" | "charts" | "design" | "data" | "file";
 
 interface MoonSheetEditorProps {
   fileName: string;
@@ -93,6 +101,16 @@ const CELL_BG_SWATCHES = [
   { name: "Crimson", value: "#B81D24", dark: true },
   { name: "Oxford Navy", value: "#1D4E89", dark: true },
   { name: "Emerald Pine", value: "#15694E", dark: true },
+];
+
+const CELL_TEXT_SWATCHES = [
+  { name: "Default", value: "" },
+  { name: "Charcoal", value: "#1C1917" },
+  { name: "White", value: "#FFFFFF" },
+  { name: "Crimson", value: "#B81D24" },
+  { name: "Navy", value: "#1D4E89" },
+  { name: "Emerald", value: "#15694E" },
+  { name: "Amber", value: "#B45309" },
 ];
 
 const QUICK_CHART_BUTTONS: Array<{
@@ -171,6 +189,35 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
     () => data.tabs.find((t) => t.id === data.activeTabId) || data.tabs[0],
     [data]
   );
+
+  const sheetTheme = useMemo(() => {
+    const s = data.sheetStyle;
+    const isDark = Boolean(s?.isDark);
+    const accent = s?.accentColor || "#15694E";
+    return {
+      hasTemplateStyle: Boolean(s),
+      isDark,
+      canvasBg: s?.canvasBg || "#FFFFFF",
+      surfaceBg: s?.surfaceBg || "#F8FAFC",
+      headerBg: s?.headerBg || "#F5F0F0",
+      headerText: s?.headerText || "#57534E",
+      accentColor: accent,
+      secondaryAccent: s?.secondaryAccent || "#10B981",
+      textColor: s?.textColor || "#1C1917",
+      mutedColor: s?.mutedColor || "#78716C",
+      gridBorderColor: s?.gridBorderColor || "#EDE7E7",
+      fontFamily: s?.fontFamily || "Inter",
+      showZebraRows: Boolean(s?.showZebraRows),
+      highlightRow1: Boolean(s?.highlightRow1),
+      chartPalette: s?.chartPalette,
+      row1Bg: s?.highlightRow1
+        ? hexToRgba(accent, isDark ? 0.24 : 0.1)
+        : undefined,
+      rangeTint: hexToRgba(accent, isDark ? 0.22 : 0.1),
+      fillPreviewTint: hexToRgba(accent, isDark ? 0.3 : 0.16),
+      selectedHeaderBg: hexToRgba(accent, isDark ? 0.35 : 0.16),
+    };
+  }, [data.sheetStyle]);
 
   // Dynamically expand visible grid rows cleanly when imported sheets contain >60 rows
   const visibleRows = useMemo(() => {
@@ -766,6 +813,7 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
     const newChart: SheetChart = {
       id: uid("chart"),
       ...defaults,
+      palette: sheetTheme.chartPalette || defaults.palette,
       x: initialX,
       y: initialY,
       w: 470,
@@ -1051,6 +1099,7 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                   { id: "home", label: t("ribbon.home") },
                   { id: "formulas", label: t("ribbon.formulas") },
                   { id: "charts", label: t("ribbon.charts") },
+                  { id: "design", label: t("ribbon.design") },
                   { id: "data", label: t("ribbon.data") },
                   { id: "file", label: t("ribbon.file") },
                 ] as const
@@ -1217,13 +1266,30 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                 options={CELL_BG_SWATCHES}
                 value={selectedFmt?.bg || ""}
                 onChange={(val) => {
-                  const found = CELL_BG_SWATCHES.find((sw) => sw.value === val);
                   setCellFormat({
                     bg: val || undefined,
-                    color: found?.dark ? "#FFFFFF" : val ? "#1C1917" : undefined,
+                    color: val
+                      ? isDarkHex(val)
+                        ? "#FFFFFF"
+                        : "#1C1917"
+                      : undefined,
                   });
                 }}
                 size="sm"
+                showActiveLabel={false}
+              />
+
+              <ColorSwatchPicker
+                label="Text"
+                options={CELL_TEXT_SWATCHES}
+                value={selectedFmt?.color || ""}
+                onChange={(val) => {
+                  setCellFormat({
+                    color: val || undefined,
+                  });
+                }}
+                size="sm"
+                showActiveLabel={false}
               />
 
               <button
@@ -1298,6 +1364,79 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
             </>
           )}
 
+          {ribbonTab === "design" && (
+            <>
+              <span className="font-semibold text-[#78716C]">Style Template (All Sheets):</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STYLE_TEMPLATES.map((tpl) => {
+                  const active = data.templateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        onChange(applyStyleTemplateToSheet(data, tpl));
+                        flash(`Applied "${tpl.name}" style to all sheets`);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "border-[#15694E] bg-[#EEF8F4] text-[#0D4A36]"
+                          : "border-[#E6DEDE] bg-white text-[#292524] hover:border-[#15694E]"
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full border border-black/15"
+                        style={{
+                          background: `linear-gradient(135deg, ${tpl.pageBg} 50%, ${tpl.accentColor} 50%)`,
+                        }}
+                      />
+                      {tpl.name}
+                    </button>
+                  );
+                })}
+              </div>
+              {data.sheetStyle && (
+                <>
+                  <div className="mx-1 h-5 w-px bg-[#E6DEDE]" />
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#292524]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(data.sheetStyle.showZebraRows)}
+                      onChange={(e) =>
+                        onChange({
+                          ...data,
+                          sheetStyle: {
+                            ...data.sheetStyle!,
+                            showZebraRows: e.target.checked,
+                          },
+                        })
+                      }
+                      className="accent-[#15694E]"
+                    />
+                    Banded Rows
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#292524]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(data.sheetStyle.highlightRow1)}
+                      onChange={(e) =>
+                        onChange({
+                          ...data,
+                          sheetStyle: {
+                            ...data.sheetStyle!,
+                            highlightRow1: e.target.checked,
+                          },
+                        })
+                      }
+                      className="accent-[#15694E]"
+                    />
+                    Styled Header Row
+                  </label>
+                </>
+              )}
+            </>
+          )}
+
           {ribbonTab === "data" && (
             <>
               <button
@@ -1361,23 +1500,31 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
               >
                 Blank Workbook
               </button>
-              <span className="font-semibold text-[#78716C]">Templates:</span>
-              {SHEET_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => {
-                    onChange(structuredClone(tpl.data));
-                    onRename(tpl.name);
-                    selectSingleCell("A1");
-                    setShowFloatingCharts(true);
-                    flash(`Loaded "${tpl.name}"`);
-                  }}
-                  className="rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 font-semibold hover:border-[#15694E] hover:text-[#15694E]"
-                >
-                  {tpl.name}
-                </button>
-              ))}
+              <span className="font-semibold text-[#78716C]">New From Style Template:</span>
+              <select
+                defaultValue=""
+                aria-label="New workbook from style template"
+                onChange={(e) => {
+                  const tpl = STYLE_TEMPLATES.find((item) => item.id === e.target.value);
+                  e.target.value = "";
+                  if (!tpl) return;
+                  onChange(createSheetFromStyleTemplate(tpl), `1 sheet · ${tpl.name}`);
+                  onRename(tpl.name);
+                  selectSingleCell("A1");
+                  setShowFloatingCharts(true);
+                  flash(`Created new "${tpl.name}" workbook`);
+                }}
+                className="max-w-[230px] rounded-lg border border-[#E6DEDE] bg-[#FAF8F8] px-2.5 py-1 text-[11px] font-semibold text-[#292524] outline-none hover:border-[#15694E] focus:border-[#15694E]"
+              >
+                <option value="" disabled>
+                  Choose Style Template...
+                </option>
+                {STYLE_TEMPLATES.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ({tpl.category})
+                  </option>
+                ))}
+              </select>
             </>
           )}
         </div>
@@ -1611,24 +1758,53 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
           dir="ltr"
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
-          className="flex-1 overflow-auto bg-white outline-none"
+          className="flex-1 overflow-auto outline-none"
+          style={{
+            backgroundColor: sheetTheme.canvasBg,
+            fontFamily: formatFontStack(sheetTheme.fontFamily),
+          }}
         >
+          {sheetTheme.hasTemplateStyle && (
+            <div
+              className="sticky left-0 top-0 z-30 h-1 w-full"
+              style={{
+                background: `linear-gradient(90deg, ${sheetTheme.accentColor} 0%, ${sheetTheme.secondaryAccent} 100%)`,
+              }}
+            />
+          )}
           <div className="relative inline-block min-w-full">
             <table className="border-collapse text-xs">
               <thead className="sticky top-0 z-20">
                 <tr>
-                  <th className="sticky left-0 z-30 h-7 w-11 border-b border-r border-[#DCD3D3] bg-[#F5F0F0]" />
+                  <th
+                    className="sticky left-0 z-30 h-7 w-11 border-b border-r"
+                    style={{
+                      backgroundColor: sheetTheme.headerBg,
+                      borderColor: sheetTheme.gridBorderColor,
+                    }}
+                  />
                   {Array.from({ length: NUM_COLS }).map((_, c) => {
                     const letter = colIndexToLetter(c);
                     const isColSelected = parseCellRef(selectedCell)?.col === c;
                     return (
                       <th
                         key={c}
-                        className={`h-7 min-w-[104px] border-b border-r border-[#DCD3D3] font-semibold ${
-                          isColSelected
-                            ? "bg-[#EEF8F4] text-[#0D4A36]"
-                            : "bg-[#F5F0F0] text-[#57534E]"
-                        }`}
+                        className="h-7 min-w-[104px] border-b border-r font-semibold"
+                        style={{
+                          backgroundColor: isColSelected
+                            ? sheetTheme.hasTemplateStyle
+                              ? sheetTheme.accentColor
+                              : "#EEF8F4"
+                            : sheetTheme.headerBg,
+                          color: isColSelected
+                            ? sheetTheme.hasTemplateStyle
+                              ? isDarkHex(sheetTheme.accentColor)
+                                ? "#FFFFFF"
+                                : "#0F172A"
+                              : "#0D4A36"
+                            : sheetTheme.headerText,
+                          borderColor: sheetTheme.gridBorderColor,
+                        }}
                       >
                         {letter}
                       </th>
@@ -1642,11 +1818,24 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                   return (
                     <tr key={r}>
                       <td
-                        className={`sticky left-0 z-10 h-7 border-b border-r border-[#DCD3D3] text-center font-mono-code text-[11px] font-semibold ${
-                          isRowSelected
-                            ? "bg-[#EEF8F4] text-[#0D4A36]"
-                            : "bg-[#FAF8F8] text-[#78716C]"
-                        }`}
+                        className="sticky left-0 z-10 h-7 border-b border-r text-center font-mono-code text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: isRowSelected
+                            ? sheetTheme.hasTemplateStyle
+                              ? sheetTheme.accentColor
+                              : "#EEF8F4"
+                            : sheetTheme.hasTemplateStyle
+                            ? sheetTheme.surfaceBg
+                            : "#FAF8F8",
+                          color: isRowSelected
+                            ? sheetTheme.hasTemplateStyle
+                              ? isDarkHex(sheetTheme.accentColor)
+                                ? "#FFFFFF"
+                                : "#0F172A"
+                              : "#0D4A36"
+                            : sheetTheme.mutedColor,
+                          borderColor: sheetTheme.gridBorderColor,
+                        }}
                       >
                         {r + 1}
                       </td>
@@ -1674,16 +1863,25 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                         const isError = typeof evaluated === "string" && evaluated.startsWith("#");
 
                         // Crisp outer perimeter border when a multi-cell range is selected
+                        const ringCol = sheetTheme.accentColor;
                         const rangeEdgeStyle: React.CSSProperties = isInRange
                           ? {
                               boxShadow: [
-                                r === selMinR ? "inset 0 2px 0 0 #15694E" : "",
-                                r === selMaxR ? "inset 0 -2px 0 0 #15694E" : "",
-                                c === selMinC ? "inset 2px 0 0 0 #15694E" : "",
-                                c === selMaxC ? "inset -2px 0 0 0 #15694E" : "",
+                                r === selMinR ? `inset 0 2px 0 0 ${ringCol}` : "",
+                                r === selMaxR ? `inset 0 -2px 0 0 ${ringCol}` : "",
+                                c === selMinC ? `inset 2px 0 0 0 ${ringCol}` : "",
+                                c === selMaxC ? `inset -2px 0 0 0 ${ringCol}` : "",
                               ]
                                 .filter(Boolean)
                                 .join(", ") || undefined,
+                            }
+                          : isEditing || isSelected || isBottomRightOfSelection
+                          ? {
+                              boxShadow: `inset 0 0 0 2px ${ringCol}`,
+                            }
+                          : isInFillPreview
+                          ? {
+                              boxShadow: `inset 0 0 0 1px ${ringCol}`,
                             }
                           : {};
 
@@ -1785,32 +1983,40 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                                 setSelectionFocus(k);
                               }
                             }}
-                            className={`relative h-7 max-w-[180px] cursor-text border-b border-r border-[#EDE7E7] px-2 transition-colors ${
+                            className={`relative h-7 max-w-[180px] cursor-text border-b border-r px-2 transition-colors ${
                               isEditing
-                                ? "z-30 ring-2 ring-inset ring-[#15694E]"
+                                ? "z-30"
                                 : isBottomRightOfSelection || showFillPreviewBadge || showAutoFillOptions
-                                ? `z-20 ${isInRange ? "" : "ring-2 ring-inset ring-[#15694E]"}`
-                                : isSelected
-                                ? `z-10 ${isInRange ? "" : "ring-2 ring-inset ring-[#15694E]"}`
-                                : isInFillPreview
-                                ? "z-10 ring-1 ring-inset ring-[#15694E] outline-1 outline-dashed outline-[#15694E]/70"
+                                ? "z-20"
+                                : isSelected || isInFillPreview
+                                ? "z-10"
                                 : ""
                             }`}
                             style={{
                               ...rangeEdgeStyle,
+                              borderColor: sheetTheme.gridBorderColor,
                               backgroundColor:
                                 cell?.format?.bg ||
                                 (isInFillPreview
-                                  ? "#E2F5EC"
+                                  ? sheetTheme.fillPreviewTint
                                   : isInRange
-                                  ? "#EFF8F4"
-                                  : isSelected
-                                  ? "#FFFDFD"
-                                  : undefined),
+                                  ? sheetTheme.rangeTint
+                                  : r === 0 && sheetTheme.row1Bg
+                                  ? sheetTheme.row1Bg
+                                  : sheetTheme.showZebraRows && r > 0 && r % 2 === 1
+                                  ? sheetTheme.surfaceBg
+                                  : sheetTheme.canvasBg),
                               color: isError
                                 ? "#B81D24"
-                                : cell?.format?.color || "#1C1917",
-                              fontWeight: cell?.format?.bold ? 700 : 400,
+                                : cell?.format?.color || sheetTheme.textColor,
+                              fontWeight:
+                                cell?.format?.bold !== undefined
+                                  ? cell.format.bold
+                                    ? 700
+                                    : 400
+                                  : r === 0 && sheetTheme.highlightRow1
+                                  ? 700
+                                  : 400,
                               fontStyle: cell?.format?.italic ? "italic" : "normal",
                               textAlign:
                                 cell?.format?.align ||
@@ -1818,12 +2024,16 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                             }}
                           >
                             {isEditing ? (
-                              <div className="relative flex h-full w-full items-center bg-white">
+                              <div
+                                className="relative flex h-full w-full items-center"
+                                style={{ backgroundColor: sheetTheme.canvasBg }}
+                              >
                                 {/* Ghost Inline Column Autocomplete Layer */}
                                 {columnTextSuggestion && (
                                   <div
                                     aria-hidden="true"
-                                    className="pointer-events-none absolute inset-0 flex items-center overflow-hidden bg-white font-mono-code text-xs whitespace-pre"
+                                    className="pointer-events-none absolute inset-0 flex items-center overflow-hidden font-mono-code text-xs whitespace-pre"
+                                    style={{ backgroundColor: sheetTheme.canvasBg }}
                                   >
                                     <span className="invisible">{cell?.raw ?? ""}</span>
                                     <span className="text-[#94A3B8]">
@@ -1972,7 +2182,8 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                                       gridContainerRef.current?.focus({ preventScroll: true });
                                     }
                                   }}
-                                  className="relative z-10 h-full w-full bg-transparent font-mono-code text-xs text-[#1C1917] outline-none"
+                                  className="relative z-10 h-full w-full bg-transparent font-mono-code text-xs outline-none"
+                                  style={{ color: cell?.format?.color || sheetTheme.textColor }}
                                 />
 
                                 {/* Inline Cell Formula Autocomplete Dropdown */}
@@ -2069,7 +2280,10 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
                                     }}
                                     className="group/handle absolute -bottom-[7px] -right-[7px] z-30 flex h-[16px] w-[16px] touch-none cursor-crosshair items-center justify-center"
                                   >
-                                    <span className="h-[9px] w-[9px] rounded-[1.5px] border border-white bg-[#15694E] shadow-2xs transition-transform group-hover/handle:scale-125" />
+                                    <span
+                                      className="h-[9px] w-[9px] rounded-[1.5px] border border-white shadow-2xs transition-transform group-hover/handle:scale-125"
+                                      style={{ backgroundColor: sheetTheme.accentColor }}
+                                    />
                                   </div>
                                 )}
 
@@ -2201,56 +2415,57 @@ export const MoonSheetEditor: React.FC<MoonSheetEditorProps> = ({
             const active = tab.id === activeTab.id;
             const chartCount = tab.charts?.length ?? 0;
             return (
-              <div
-                key={tab.id}
-                className={`group flex items-center gap-1 rounded-t-lg border px-3 py-1 font-semibold transition ${
-                  active
-                    ? "border-[#E6DEDE] border-b-white bg-white text-[#B81D24]"
-                    : "border-transparent text-[#57534E] hover:bg-white/60"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChange({ ...data, activeTabId: tab.id });
-                    selectSingleCell("A1");
-                  }}
-                  className="inline-flex items-center gap-1.5"
+                <div
+                  key={tab.id}
+                  className={`group flex items-center gap-1 rounded-t-lg border px-3 py-1 font-semibold transition ${
+                    active
+                      ? "border-[#E6DEDE] border-b-white bg-white"
+                      : "border-transparent text-[#57534E] hover:bg-white/60"
+                  }`}
+                  style={active ? { color: sheetTheme.accentColor } : undefined}
                 >
-                  <span>{tab.name}</span>
-                  {chartCount > 0 && (
-                    <span className="rounded bg-[#EEF8F4] px-1 text-[10px] font-bold text-[#0D4A36]">
-                      {chartCount}
-                    </span>
-                  )}
-                </button>
-                {data.tabs.length > 1 && active && (
                   <button
                     type="button"
                     onClick={() => {
-                      const remaining = data.tabs.filter((t) => t.id !== tab.id);
-                      onChange({ activeTabId: remaining[0].id, tabs: remaining });
+                      onChange({ ...data, activeTabId: tab.id });
+                      selectSingleCell("A1");
                     }}
-                    title="Delete sheet"
-                    className="ml-1 text-[#78716C] hover:text-[#B81D24]"
+                    className="inline-flex items-center gap-1.5"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <span>{tab.name}</span>
+                    {chartCount > 0 && (
+                      <span className="rounded bg-[#EEF8F4] px-1 text-[10px] font-bold text-[#0D4A36]">
+                        {chartCount}
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              const newTab: MoonSheetTab = {
-                id: uid("tab"),
-                name: `Sheet ${data.tabs.length + 1}`,
-                cells: {},
-              };
-              onChange({ activeTabId: newTab.id, tabs: [...data.tabs, newTab] });
-              selectSingleCell("A1");
-            }}
+                  {data.tabs.length > 1 && active && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const remaining = data.tabs.filter((t) => t.id !== tab.id);
+                        onChange({ ...data, activeTabId: remaining[0].id, tabs: remaining });
+                      }}
+                      title="Delete sheet"
+                      className="ml-1 text-[#78716C] hover:text-[#B81D24]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                const newTab: MoonSheetTab = {
+                  id: uid("tab"),
+                  name: `Sheet ${data.tabs.length + 1}`,
+                  cells: {},
+                };
+                onChange({ ...data, activeTabId: newTab.id, tabs: [...data.tabs, newTab] });
+                selectSingleCell("A1");
+              }}
             className="ml-1 inline-flex items-center gap-1 rounded-md border border-[#E6DEDE] bg-white px-2 py-1 text-[11px] font-semibold text-[#57534E] hover:border-[#B81D24] hover:text-[#B81D24]"
           >
             <Plus className="h-3 w-3" /> Sheet

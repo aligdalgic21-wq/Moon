@@ -87,7 +87,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "Убрать из избранного",
     "library.duplicateNote": "Дублировать заметку",
     "library.deleteNote": "Удалить заметку",
-    "library.suiteFilesSummary": "{count} {unit} · 32 шаблона",
+    "library.suiteFilesSummary": "{count} {unit} · 8 шаблонов",
 
     "legal.privacy": "Конфиденциальность",
     "legal.terms": "Условия",
@@ -448,7 +448,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "إزالة من المفضلة",
     "library.duplicateNote": "تكرار الملاحظة",
     "library.deleteNote": "حذف الملاحظة",
-    "library.suiteFilesSummary": "{count} {unit} · 32 قالباً",
+    "library.suiteFilesSummary": "{count} {unit} · 8 قوالب",
 
     "legal.privacy": "الخصوصية",
     "legal.terms": "الشروط",
@@ -809,7 +809,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "取消收藏",
     "library.duplicateNote": "复制笔记",
     "library.deleteNote": "删除笔记",
-    "library.suiteFilesSummary": "{count} {unit} · 32 套模板",
+    "library.suiteFilesSummary": "{count} {unit} · 8 套样式模板",
 
     "legal.privacy": "隐私",
     "legal.terms": "条款",
@@ -1170,7 +1170,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "お気に入りから削除",
     "library.duplicateNote": "ノートを複製",
     "library.deleteNote": "ノートを削除",
-    "library.suiteFilesSummary": "{count} {unit} · 32 テンプレート",
+    "library.suiteFilesSummary": "{count} {unit} · 8 テンプレート",
 
     "legal.privacy": "プライバシー",
     "legal.terms": "利用規約",
@@ -1531,7 +1531,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "즐겨찾기 해제",
     "library.duplicateNote": "노트 복제",
     "library.deleteNote": "노트 삭제",
-    "library.suiteFilesSummary": "{count} {unit} · 32개 템플릿",
+    "library.suiteFilesSummary": "{count} {unit} · 8개 템플릿",
 
     "legal.privacy": "개인정보",
     "legal.terms": "약관",
@@ -1892,7 +1892,7 @@ export const GLOBAL_LOCALES: Record<"ru" | "ar" | "zh" | "ja" | "ko" | "hi", Mes
     "library.removeFavorite": "पसंदीदा से हटाएँ",
     "library.duplicateNote": "नोट की प्रतिलिपि बनाएँ",
     "library.deleteNote": "नोट हटाएँ",
-    "library.suiteFilesSummary": "{count} {unit} · 32 टेम्पलेट्स",
+    "library.suiteFilesSummary": "{count} {unit} · 8 टेम्पलेट्स",
 
     "legal.privacy": "गोपनीयता",
     "legal.terms": "शर्तें",

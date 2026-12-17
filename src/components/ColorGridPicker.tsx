@@ -158,7 +158,7 @@ export const ColorGridPicker: React.FC<ColorGridPickerProps> = ({
     !customColors.some((c) => normalizeHex(c) === normalizedVal);
 
   return (
-    <div className={compact ? "w-[264px] space-y-2.5" : "w-[288px] space-y-3"}>
+    <div className={compact ? "w-[244px] space-y-2.5" : "w-[288px] space-y-3"}>
       {/* Quick Swatches + Saved Custom Favorites */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
