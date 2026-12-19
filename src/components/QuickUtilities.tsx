@@ -11,12 +11,18 @@ import {
   Presentation,
   RotateCcw,
   Search,
+  Sigma,
   StickyNote,
   Timer,
   Trash2,
   X,
 } from "lucide-react";
-import type { MoonAppId, ScratchpadNote, WorkspaceFile } from "../types/workspace";
+import type {
+  MoonAppId,
+  ScratchpadNote,
+  WorkspaceFile,
+  WorkspaceFileKind,
+} from "../types/workspace";
 import { uid } from "../utils/templates";
 import { useI18n } from "../i18n";
 
@@ -28,7 +34,7 @@ interface CommandPaletteProps {
   files: WorkspaceFile[];
   onNavigate: (app: MoonAppId) => void;
   onOpenFile: (file: WorkspaceFile) => void;
-  onCreateNew: (kind: "pdf" | "doc" | "slide" | "sheet") => void;
+  onCreateNew: (kind: WorkspaceFileKind) => void;
   onOpenScratchpad: () => void;
   onOpenShortcuts: () => void;
   onOpenManual?: () => void;
@@ -59,11 +65,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: "nav-doc", label: t("cmd.openDoc"), group: t("cmd.groupNav"), run: () => onNavigate("doc") },
       { id: "nav-slide", label: t("cmd.openSlide"), group: t("cmd.groupNav"), run: () => onNavigate("slide") },
       { id: "nav-sheet", label: t("cmd.openSheet"), group: t("cmd.groupNav"), run: () => onNavigate("sheet") },
+      { id: "nav-latex", label: t("cmd.openLatex"), group: t("cmd.groupNav"), run: () => onNavigate("latex") },
       { id: "nav-settings", label: t("cmd.openSettings"), group: t("cmd.groupNav"), run: () => onNavigate("settings") },
       { id: "new-pdf", label: t("cmd.newPdf"), group: t("cmd.groupCreate"), run: () => onCreateNew("pdf") },
       { id: "new-doc", label: t("cmd.newDoc"), group: t("cmd.groupCreate"), run: () => onCreateNew("doc") },
       { id: "new-slide", label: t("cmd.newSlide"), group: t("cmd.groupCreate"), run: () => onCreateNew("slide") },
       { id: "new-sheet", label: t("cmd.newSheet"), group: t("cmd.groupCreate"), run: () => onCreateNew("sheet") },
+      { id: "new-latex", label: t("cmd.newLatex"), group: t("cmd.groupCreate"), run: () => onCreateNew("latex") },
       { id: "util-notes", label: t("cmd.toggleScratchpad"), group: t("cmd.groupUtilities"), run: onOpenScratchpad },
       { id: "util-keys", label: t("cmd.viewShortcuts"), group: t("cmd.groupUtilities"), run: onOpenShortcuts },
       ...(onOpenManual
@@ -409,6 +417,15 @@ export const ShortcutsModal: React.FC<{ isOpen: boolean; onClose: () => void }> 
       items: [
         ["Enter / Tab", "Commit formula and move down / right"],
         ["=", "Begin a live formula (SUM, AVERAGE, IF, MIN, MAX, SUMIF, COUNTIF)"],
+      ],
+    },
+    {
+      title: "MoonLaTeX",
+      icon: Sigma,
+      items: [
+        ["Ctrl / Cmd + B / I", "Wrap selection in \\textbf{} / \\textit{}"],
+        ["Ctrl / Cmd + M", "Wrap selection in inline math $...$"],
+        ["Ctrl / Cmd + F", "Open Find & Replace in LaTeX source"],
       ],
     },
   ];

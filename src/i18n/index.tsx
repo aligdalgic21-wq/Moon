@@ -1,6 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo } from "react";
 import type { WorkspaceLanguageCode } from "../types/workspace";
-import { EN_MESSAGES, type MessageDictionary, type MessageKey } from "./en";
+import {
+  EN_MESSAGES,
+  type MessageKey,
+  type PartialMessageDictionary,
+} from "./en";
 import { WESTERN_LOCALES } from "./locales/western";
 import { GLOBAL_LOCALES } from "./locales/global";
 import {
@@ -12,7 +16,7 @@ import {
 export { SUPPORTED_LANGUAGES, getLanguageMeta, detectBrowserLanguage, isSupportedLanguage } from "./languages";
 export type { MessageKey, LanguageMeta };
 
-const ALL_LOCALES: Record<WorkspaceLanguageCode, MessageDictionary> = {
+const ALL_LOCALES: Record<WorkspaceLanguageCode, PartialMessageDictionary> = {
   en: EN_MESSAGES,
   ...WESTERN_LOCALES,
   ...GLOBAL_LOCALES,

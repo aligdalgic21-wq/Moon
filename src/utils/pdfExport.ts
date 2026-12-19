@@ -14,6 +14,7 @@ import {
 } from "pdf-lib";
 import type {
   MoonDocData,
+  MoonLatexData,
   MoonSlideDeckData,
   PdfAnnotation,
   PdfPageSpec,
@@ -140,8 +141,19 @@ function getVisualPageTransform(page: PDFPage): {
   };
 }
 
-function hexToRgb(hex: string) {
-  const clean = hex.replace("#", "");
+function parseColorToPdf(input: string): { color: ReturnType<typeof rgb>; alpha: number } {
+  const trimmed = (input || "").trim();
+  const rgbaMatch =
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+  if (rgbaMatch) {
+    const r = Math.max(0, Math.min(255, parseFloat(rgbaMatch[1]))) / 255;
+    const g = Math.max(0, Math.min(255, parseFloat(rgbaMatch[2]))) / 255;
+    const b = Math.max(0, Math.min(255, parseFloat(rgbaMatch[3]))) / 255;
+    const a =
+      rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(rgbaMatch[4]))) : 1;
+    return { color: rgb(r, g, b), alpha: a };
+  }
+  const clean = trimmed.replace("#", "");
   const full =
     clean.length === 3
       ? clean
@@ -152,11 +164,18 @@ function hexToRgb(hex: string) {
   const r = parseInt(full.slice(0, 2), 16) / 255;
   const g = parseInt(full.slice(2, 4), 16) / 255;
   const b = parseInt(full.slice(4, 6), 16) / 255;
-  return rgb(
-    Number.isNaN(r) ? 0.1 : r,
-    Number.isNaN(g) ? 0.1 : g,
-    Number.isNaN(b) ? 0.1 : b
-  );
+  return {
+    color: rgb(
+      Number.isNaN(r) ? 0.1 : r,
+      Number.isNaN(g) ? 0.1 : g,
+      Number.isNaN(b) ? 0.1 : b
+    ),
+    alpha: 1,
+  };
+}
+
+function hexToRgb(hex: string) {
+  return parseColorToPdf(hex).color;
 }
 
 /**
@@ -834,8 +853,12 @@ export async function exportMoonSlideToPdf(
       }
 
       if (el.type === "shape") {
-        const fillCol = el.fill ? hexToRgb(el.fill) : undefined;
-        const strokeCol = el.stroke ? hexToRgb(el.stroke) : undefined;
+        const parsedFill = el.fill ? parseColorToPdf(el.fill) : undefined;
+        const parsedStroke = el.stroke ? parseColorToPdf(el.stroke) : undefined;
+        const fillCol = parsedFill?.color;
+        const fillAlpha = (parsedFill?.alpha ?? 1) * opacity;
+        const strokeCol = parsedStroke?.color;
+        const strokeAlpha = (parsedStroke?.alpha ?? 1) * opacity;
         const sw = strokeCol ? el.strokeWidth ?? 1.5 : 0;
 
         if (el.shapeKind === "line") {
@@ -845,7 +868,7 @@ export async function exportMoonSlideToPdf(
             width: w,
             height: Math.max(3, h),
             color: fillCol ?? hexToRgb(slide.accentColor || "#B81D24"),
-            opacity,
+            opacity: fillAlpha,
           });
         } else if (el.shapeKind === "circle") {
           page.drawEllipse({
@@ -856,8 +879,8 @@ export async function exportMoonSlideToPdf(
             color: fillCol,
             borderColor: strokeCol,
             borderWidth: sw,
-            opacity: fillCol ? opacity : 0,
-            borderOpacity: strokeCol ? opacity : 0,
+            opacity: fillCol ? fillAlpha : 0,
+            borderOpacity: strokeCol ? strokeAlpha : 0,
           });
         } else {
           page.drawRectangle({
@@ -868,15 +891,17 @@ export async function exportMoonSlideToPdf(
             color: fillCol,
             borderColor: strokeCol,
             borderWidth: sw,
-            opacity: fillCol ? opacity : 0,
-            borderOpacity: strokeCol ? opacity : 0,
+            opacity: fillCol ? fillAlpha : 0,
+            borderOpacity: strokeCol ? strokeAlpha : 0,
           });
         }
       }
 
       if (el.type === "text") {
-        const fillCol = el.fill ? hexToRgb(el.fill) : undefined;
-        const strokeCol = el.stroke ? hexToRgb(el.stroke) : undefined;
+        const parsedFill = el.fill ? parseColorToPdf(el.fill) : undefined;
+        const parsedStroke = el.stroke ? parseColorToPdf(el.stroke) : undefined;
+        const fillCol = parsedFill?.color;
+        const strokeCol = parsedStroke?.color;
         const sw = strokeCol ? el.strokeWidth ?? 1.5 : 0;
         if (fillCol || strokeCol) {
           page.drawRectangle({
@@ -887,8 +912,8 @@ export async function exportMoonSlideToPdf(
             color: fillCol,
             borderColor: strokeCol,
             borderWidth: sw,
-            opacity: fillCol ? opacity : 0,
-            borderOpacity: strokeCol ? opacity : 0,
+            opacity: fillCol ? (parsedFill?.alpha ?? 1) * opacity : 0,
+            borderOpacity: strokeCol ? (parsedStroke?.alpha ?? 1) * opacity : 0,
           });
         }
       }
@@ -957,6 +982,300 @@ export async function exportMoonSlideToPdf(
           curY -= lineStep;
         }
       }
+    }
+  }
+
+  return pdfDoc.save();
+}
+
+export async function exportMoonLatexToPdf(
+  title: string,
+  latexData: MoonLatexData
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.setTitle(title);
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
+  const fontItalic = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
+
+  const isA4 = latexData.paperSize === "a4";
+  const pageW = isA4 ? 595 : 612;
+  const pageH = isA4 ? 842 : 792;
+  const margin = 64;
+  const maxW = pageW - margin * 2;
+  const ink = rgb(0.08, 0.09, 0.12);
+  const accent = rgb(0.05, 0.46, 0.43);
+  const muted = rgb(0.4, 0.44, 0.5);
+
+  let pageNum = 0;
+  let page: PDFPage = pdfDoc.addPage([pageW, pageH]);
+  let y = pageH - margin;
+
+  const initPage = (pg: PDFPage) => {
+    pageNum++;
+    pg.drawText(`${pageNum}`, {
+      x: pageW / 2 - 4,
+      y: 28,
+      size: 9.5,
+      font: fontRegular,
+      color: muted,
+    });
+  };
+  initPage(page);
+
+  const ensureSpace = (needed: number) => {
+    if (y - needed < margin) {
+      page = pdfDoc.addPage([pageW, pageH]);
+      initPage(page);
+      y = pageH - margin;
+    }
+  };
+
+  const src = latexData.source || "";
+  const stripInlineLatex = (s: string) =>
+    sanitizePdfText(
+      s
+        .replace(/\\textbf\{([^}]*)\}/g, "$1")
+        .replace(/\\textit\{([^}]*)\}/g, "$1")
+        .replace(/\\emph\{([^}]*)\}/g, "$1")
+        .replace(/\\texttt\{([^}]*)\}/g, "$1")
+        .replace(/\\underline\{([^}]*)\}/g, "$1")
+        .replace(/\\cite\{([^}]*)\}/g, "[$1]")
+        .replace(/\\ref\{([^}]*)\}/g, "[$1]")
+        .replace(/\\eqref\{([^}]*)\}/g, "($1)")
+        .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1)/($2)")
+        .replace(/\\sqrt\{([^}]*)\}/g, "sqrt($1)")
+        .replace(/\\(alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|omega|infty|pm|times|cdot|leq|geq|neq|approx|sum|int|to|implies)/g, "$1")
+        .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/g, " ")
+        .replace(/[{}]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+    );
+
+  const titleM = /\\title\{([^}]*)\}/.exec(src);
+  const authorM = /\\author\{([^}]*)\}/.exec(src);
+  const dateM = /\\date\{([^}]*)\}/.exec(src);
+
+  if (titleM?.[1]) {
+    const tStr = stripInlineLatex(titleM[1]);
+    const tw = fontBold.widthOfTextAtSize(tStr, 20);
+    page.drawText(tStr, {
+      x: Math.max(margin, (pageW - tw) / 2),
+      y: y - 20,
+      size: 20,
+      font: fontBold,
+      color: ink,
+    });
+    y -= 32;
+    if (authorM?.[1]) {
+      const aStr = stripInlineLatex(authorM[1]);
+      const aw = fontRegular.widthOfTextAtSize(aStr, 11.5);
+      page.drawText(aStr, {
+        x: Math.max(margin, (pageW - aw) / 2),
+        y: y - 12,
+        size: 11.5,
+        font: fontRegular,
+        color: muted,
+      });
+      y -= 18;
+    }
+    if (dateM?.[1]) {
+      const dRaw = dateM[1].replace(/\\today/g, new Date().toLocaleDateString());
+      const dStr = stripInlineLatex(dRaw);
+      const dw = fontItalic.widthOfTextAtSize(dStr, 10);
+      page.drawText(dStr, {
+        x: Math.max(margin, (pageW - dw) / 2),
+        y: y - 10,
+        size: 10,
+        font: fontItalic,
+        color: muted,
+      });
+      y -= 20;
+    }
+    page.drawLine({
+      start: { x: margin, y },
+      end: { x: pageW - margin, y },
+      thickness: 0.75,
+      color: accent,
+      opacity: 0.45,
+    });
+    y -= 18;
+  }
+
+  const bodyMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(src);
+  const preamble = bodyMatch ? src.slice(0, bodyMatch.index).replace(/%[^\n]*/g, "") : "";
+  const body = (bodyMatch ? bodyMatch[1] : src).replace(/%[^\n]*/g, "");
+  const lines = body.split(/\r?\n/);
+
+  let secNum = 0;
+  let subSecNum = 0;
+  let subSubSecNum = 0;
+  let inMathBlock = false;
+  let inCodeBlock = false;
+
+  const applyPdfCounterLine = (line: string): boolean => {
+    const setM = /^\\(setcounter|addtocounter)\s*\{([^}]+)\}\s*\{([^}]+)\}/.exec(line);
+    if (setM) {
+      const op = setM[1];
+      const name = setM[2].trim().toLowerCase();
+      const val = parseInt(setM[3].trim(), 10);
+      if (!Number.isNaN(val)) {
+        if (name === "section") secNum = op === "setcounter" ? val : secNum + val;
+        else if (name === "subsection") subSecNum = op === "setcounter" ? val : subSecNum + val;
+        else if (name === "subsubsection") subSubSecNum = op === "setcounter" ? val : subSubSecNum + val;
+        else if (name === "page") pageNum = op === "setcounter" ? val : pageNum + val;
+      }
+      return true;
+    }
+    const stepM = /^\\(ref)?stepcounter\s*\{([^}]+)\}/.exec(line);
+    if (stepM) {
+      const name = stepM[2].trim().toLowerCase();
+      if (name === "section") {
+        secNum++;
+        subSecNum = 0;
+        subSubSecNum = 0;
+      } else if (name === "subsection") {
+        subSecNum++;
+        subSubSecNum = 0;
+      } else if (name === "subsubsection") {
+        subSubSecNum++;
+      }
+      return true;
+    }
+    if (/^\\newcounter\s*\{[^}]+\}/.test(line)) {
+      return true;
+    }
+    return false;
+  };
+
+  // Apply any \setcounter / \addtocounter / \stepcounter directives from the preamble
+  if (preamble) {
+    for (const pl of preamble.split(/\r?\n/)) {
+      applyPdfCounterLine(pl.trim());
+    }
+  }
+
+  const startExplicitNewPage = () => {
+    page = pdfDoc.addPage([pageW, pageH]);
+    initPage(page);
+    y = pageH - margin;
+  };
+
+  const drawWrapped = (text: string, size: number, font: PDFFont, color: ReturnType<typeof rgb>, indent = 0) => {
+    if (!text) return;
+    const words = text.split(/\s+/);
+    let cur = "";
+    const outLines: string[] = [];
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      if (font.widthOfTextAtSize(cand, size) > maxW - indent && cur) {
+        outLines.push(cur);
+        cur = w;
+      } else {
+        cur = cand;
+      }
+    }
+    if (cur) outLines.push(cur);
+    const lh = size * 1.48;
+    for (const ln of outLines) {
+      ensureSpace(lh);
+      page.drawText(ln, { x: margin + indent, y: y - size, size, font, color });
+      y -= lh;
+    }
+  };
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      y -= 6;
+      continue;
+    }
+    if (/^\\(maketitle|tableofcontents|documentclass|usepackage|title|author|date|pagestyle|thispagestyle|geometry|setlength)\b/.test(trimmed)) {
+      continue;
+    }
+    if (applyPdfCounterLine(trimmed)) {
+      continue;
+    }
+    if (/^\\(newpage|clearpage|cleardoublepage|pagebreak)(?:\[[^\]]*\])?\b/.test(trimmed)) {
+      startExplicitNewPage();
+      continue;
+    }
+    if (/^\\begin\{(verbatim|lstlisting)\}/.test(trimmed)) {
+      inCodeBlock = true;
+      continue;
+    }
+    if (/^\\end\{(verbatim|lstlisting)\}/.test(trimmed)) {
+      inCodeBlock = false;
+      y -= 6;
+      continue;
+    }
+    if (inCodeBlock) {
+      drawWrapped(sanitizePdfText(raw), 9.2, fontMono, ink, 12);
+      continue;
+    }
+    if (/^\\begin\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\[" || trimmed === "$$") {
+      inMathBlock = true;
+      continue;
+    }
+    if (/^\\end\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\]" || trimmed === "$$") {
+      inMathBlock = false;
+      y -= 6;
+      continue;
+    }
+    if (inMathBlock) {
+      drawWrapped(stripInlineLatex(trimmed), 10.5, fontMono, accent, 20);
+      continue;
+    }
+
+    const secM = /^\\section(\*?)\{([^}]*)\}/.exec(trimmed);
+    if (secM) {
+      y -= 8;
+      if (!secM[1]) {
+        secNum++;
+        subSecNum = 0;
+        subSubSecNum = 0;
+      }
+      const label = secM[1] ? stripInlineLatex(secM[2]) : `${secNum}. ${stripInlineLatex(secM[2])}`;
+      drawWrapped(label, 14, fontBold, ink);
+      y -= 4;
+      continue;
+    }
+    const subM = /^\\subsection(\*?)\{([^}]*)\}/.exec(trimmed);
+    if (subM) {
+      y -= 5;
+      if (!subM[1]) {
+        subSecNum++;
+        subSubSecNum = 0;
+      }
+      const label = subM[1]
+        ? stripInlineLatex(subM[2])
+        : `${secNum}.${subSecNum} ${stripInlineLatex(subM[2])}`;
+      drawWrapped(label, 12, fontBold, ink);
+      y -= 3;
+      continue;
+    }
+    const subSubM = /^\\subsubsection(\*?)\{([^}]*)\}/.exec(trimmed);
+    if (subSubM) {
+      y -= 4;
+      if (!subSubM[1]) subSubSecNum++;
+      const label = subSubM[1]
+        ? stripInlineLatex(subSubM[2])
+        : `${secNum}.${subSecNum}.${subSubSecNum} ${stripInlineLatex(subSubM[2])}`;
+      drawWrapped(label, 11, fontBold, ink);
+      y -= 2;
+      continue;
+    }
+    if (trimmed.startsWith("\\item")) {
+      const rest = stripInlineLatex(trimmed.replace(/^\\item\s*(\[[^\]]*\])?\s*/, ""));
+      drawWrapped(`* ${rest}`, 10.5, fontRegular, ink, 14);
+      continue;
+    }
+    if (/^\\(begin|end)\{/.test(trimmed)) continue;
+
+    const clean = stripInlineLatex(trimmed);
+    if (clean) {
+      drawWrapped(clean, 10.5, fontRegular, ink);
     }
   }
 

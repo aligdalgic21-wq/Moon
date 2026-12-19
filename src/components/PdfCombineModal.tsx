@@ -10,6 +10,7 @@ import {
   Layers,
   Plus,
   Presentation,
+  Sigma,
   Trash2,
   Upload,
   X,
@@ -37,7 +38,7 @@ interface PdfCombineModalProps {
 }
 
 const ACCEPTED_EXTENSIONS =
-  ".pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.docx,.xlsx,.pptx,.csv,.html,.htm,.txt,.md,.json";
+  ".pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.docx,.xlsx,.pptx,.csv,.html,.htm,.txt,.md,.json,.tex";
 
 function formatSize(bytes: number): string {
   if (bytes <= 0) return "Workspace";
@@ -65,6 +66,8 @@ function badgeColorsFor(kind: CombineItemKind): string {
     case "pptx":
     case "moonslide":
       return "border-[#F4D5A6] bg-[#FEF7EC] text-[#78350F]";
+    case "moonlatex":
+      return "border-[#99F6E4] bg-[#F0FDFA] text-[#115E59]";
   }
 }
 
@@ -140,6 +143,7 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
       doc: "moondoc",
       slide: "moonslide",
       sheet: "moonsheet",
+      latex: "moonlatex",
       pdf: "moonpdf",
     };
     setQueue((prev) => [
@@ -203,6 +207,7 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
     if (kind === "pdf") return <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />;
     if (kind === "doc") return <FileText className="h-3.5 w-3.5 text-[#1D4E89]" />;
     if (kind === "slide") return <Presentation className="h-3.5 w-3.5 text-[#B45309]" />;
+    if (kind === "latex") return <Sigma className="h-3.5 w-3.5 text-[#0F766E]" />;
     return <FileSpreadsheet className="h-3.5 w-3.5 text-[#15694E]" />;
   };
 

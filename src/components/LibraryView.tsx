@@ -20,6 +20,7 @@ import {
   Plus,
   Presentation,
   Search,
+  Sigma,
   Star,
   Trash2,
   Upload,
@@ -1025,6 +1026,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </span>
                 <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#ECFDF5] text-[#047857]">
                   <FileSpreadsheet className="h-3 w-3" />
+                </span>
+                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#F0FDFA] text-[#0F766E]">
+                  <Sigma className="h-3 w-3" />
                 </span>
               </div>
               <div className="mt-2 text-xs font-bold text-[#0F172A] group-hover:text-[#1D4ED8]">

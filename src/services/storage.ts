@@ -149,17 +149,21 @@ export function estimateWorkspaceStorageBytes(): number {
   return total;
 }
 
+const ALLOWED_WORKSPACE_KINDS = new Set(["pdf", "doc", "slide", "sheet", "latex"]);
+
 export function loadWorkspaceFiles(): WorkspaceFile[] {
   try {
     const raw = localStorage.getItem(FILES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as WorkspaceFile[];
     if (!Array.isArray(parsed)) return [];
-    return parsed.map((f) =>
-      f.subjectId && LEGACY_STARTER_SUBJECT_IDS.has(f.subjectId)
-        ? { ...f, subjectId: null }
-        : f
-    );
+    return parsed
+      .filter((f) => f && ALLOWED_WORKSPACE_KINDS.has(f.kind))
+      .map((f) =>
+        f.subjectId && LEGACY_STARTER_SUBJECT_IDS.has(f.subjectId)
+          ? { ...f, subjectId: null }
+          : f
+      );
   } catch {
     return [];
   }

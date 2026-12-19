@@ -214,6 +214,381 @@
   margin: 1.25rem 0;
 }
 
+/* MoonLaTeX live academic paper preview */
+.moon-latex-paper {
+  color: #111827;
+  line-height: 1.7;
+}
+
+.moon-latex-paper .latex-title-block {
+  text-align: center;
+  margin-bottom: 1.6rem;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.moon-latex-paper .latex-doc-title {
+  font-size: 1.85em;
+  font-weight: 700;
+  line-height: 1.22;
+  margin: 0 0 0.5rem;
+  color: #0f172a;
+}
+
+.moon-latex-paper .latex-doc-author {
+  font-size: 1.05em;
+  color: #334155;
+  margin-bottom: 0.2rem;
+}
+
+.moon-latex-paper .latex-doc-date {
+  font-size: 0.92em;
+  color: #64748b;
+}
+
+.moon-latex-paper .latex-abstract {
+  margin: 1.35rem 2.2rem;
+  padding: 0.9rem 1.1rem;
+  border-top: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.93em;
+  color: #1e293b;
+}
+
+.moon-latex-paper .latex-abstract-title {
+  text-align: center;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.8em;
+  color: #0f766e;
+  margin-bottom: 0.45rem;
+}
+
+.moon-latex-paper .latex-toc {
+  margin: 1.25rem 0 1.6rem;
+  padding: 1rem 1.25rem;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background-color: #f8fafc;
+}
+
+.moon-latex-paper .latex-toc-title {
+  font-weight: 700;
+  font-size: 1.05em;
+  margin-bottom: 0.55rem;
+  color: #0f172a;
+}
+
+.moon-latex-paper .latex-toc-row {
+  display: flex;
+  gap: 0.55rem;
+  font-size: 0.92em;
+  padding: 0.15rem 0;
+}
+
+.moon-latex-paper .latex-toc-l2 {
+  padding-left: 1.25rem;
+  color: #334155;
+}
+
+.moon-latex-paper .latex-toc-l3 {
+  padding-left: 2.3rem;
+  color: #64748b;
+}
+
+.moon-latex-paper .latex-toc-num {
+  font-weight: 700;
+  color: #0f766e;
+}
+
+.moon-latex-paper .latex-h1 {
+  font-size: 1.32em;
+  font-weight: 700;
+  margin: 1.5rem 0 0.55rem;
+  color: #0f172a;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.25rem;
+}
+
+.moon-latex-paper .latex-h2 {
+  font-size: 1.12em;
+  font-weight: 700;
+  margin: 1.15rem 0 0.4rem;
+  color: #0f172a;
+}
+
+.moon-latex-paper .latex-h3 {
+  font-size: 1em;
+  font-weight: 700;
+  margin: 0.9rem 0 0.3rem;
+  color: #1e293b;
+}
+
+.moon-latex-paper .latex-sec-num {
+  margin-right: 0.55rem;
+  color: #0f766e;
+}
+
+.moon-latex-paper p {
+  margin: 0.65em 0;
+  text-align: justify;
+}
+
+.moon-latex-paper .latex-math-display,
+.moon-latex-paper .latex-eq-block {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.moon-latex-paper .latex-math-display {
+  text-align: center;
+}
+
+.moon-latex-paper .latex-eq-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0.45rem 0;
+}
+
+.moon-latex-paper .latex-eq-formula {
+  flex: 1;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.moon-latex-paper .latex-eq-num {
+  flex-shrink: 0;
+  font-size: 0.9em;
+  color: #475569;
+}
+
+.moon-latex-paper math {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", serif;
+  font-size: 1.04em;
+}
+
+.moon-latex-paper .latex-theorem {
+  margin: 1rem 0;
+  padding: 0.75rem 1.05rem;
+  border-left: 3.5px solid #0f766e;
+  background-color: #f4fbfa;
+  border-radius: 0 8px 8px 0;
+}
+
+.moon-latex-paper .latex-theorem-head {
+  font-weight: 700;
+  color: #115e59;
+  margin-bottom: 0.25rem;
+}
+
+.moon-latex-paper .latex-theorem-italic .latex-theorem-body {
+  font-style: italic;
+}
+
+.moon-latex-paper .latex-proof {
+  margin: 0.85rem 0 1.1rem;
+  position: relative;
+}
+
+.moon-latex-paper .latex-proof-head {
+  font-style: italic;
+  font-weight: 600;
+  color: #334155;
+}
+
+.moon-latex-paper .latex-qed {
+  float: right;
+  font-size: 1.05em;
+  color: #0f766e;
+}
+
+.moon-latex-paper .latex-itemize {
+  list-style-type: disc;
+  padding-left: 1.6rem;
+  margin: 0.65rem 0;
+}
+
+.moon-latex-paper .latex-enumerate {
+  list-style-type: decimal;
+  padding-left: 1.6rem;
+  margin: 0.65rem 0;
+}
+
+.moon-latex-paper .latex-desc-list {
+  list-style-type: none;
+  padding-left: 0;
+  margin: 0.75rem 0;
+}
+
+.moon-latex-paper .latex-desc-list li {
+  margin: 0.45rem 0;
+}
+
+.moon-latex-paper .latex-table-wrap {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.moon-latex-paper .latex-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.moon-latex-paper .latex-table th,
+.moon-latex-paper .latex-table td {
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 1px solid #cbd5e1;
+  padding: 0.45rem 0.75rem;
+}
+
+.moon-latex-paper .latex-table th {
+  border-top: 2px solid #0f172a;
+  border-bottom: 1.5px solid #0f172a;
+  background-color: #f8fafc;
+  font-weight: 700;
+}
+
+.moon-latex-paper .latex-float {
+  margin: 1.25rem 0;
+  text-align: center;
+}
+
+.moon-latex-paper .latex-caption {
+  margin-top: 0.5rem;
+  font-size: 0.88em;
+  color: #475569;
+  text-align: center;
+}
+
+.moon-latex-paper .latex-fig-placeholder {
+  border: 1.5px dashed #94a3b8;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 1.5rem;
+  color: #475569;
+  font-size: 0.9em;
+}
+
+.moon-latex-paper .latex-code {
+  margin: 0.9rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background-color: #f8fafc;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.85em;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.moon-latex-paper .latex-inline-code {
+  background-color: #f1f5f9;
+  padding: 0.08rem 0.32rem;
+  border-radius: 4px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.88em;
+}
+
+.moon-latex-paper .latex-quote {
+  border-left: 3px solid #cbd5e1;
+  margin: 0.9rem 1.4rem;
+  padding: 0.35rem 1rem;
+  color: #334155;
+  font-style: italic;
+}
+
+.moon-latex-paper .latex-center {
+  text-align: center;
+}
+
+.moon-latex-paper .latex-center p {
+  text-align: center;
+}
+
+.moon-latex-paper .latex-right {
+  text-align: right;
+}
+
+.moon-latex-paper .latex-right p {
+  text-align: right;
+}
+
+.moon-latex-paper .latex-left {
+  text-align: left;
+}
+
+.moon-latex-paper .latex-left p {
+  text-align: left;
+}
+
+.moon-latex-paper .latex-cite,
+.moon-latex-paper .latex-ref {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.moon-latex-paper .latex-fn-mark {
+  color: #0f766e;
+  font-weight: 700;
+  font-size: 0.75em;
+  margin-left: 1px;
+}
+
+.moon-latex-paper .latex-footnotes {
+  margin-top: 2rem;
+  font-size: 0.85em;
+  color: #475569;
+}
+
+.moon-latex-paper .latex-footnote-rule {
+  width: 35%;
+  border: none;
+  border-top: 1px solid #94a3b8;
+  margin: 0 0 0.6rem;
+}
+
+.moon-latex-paper .latex-footnote-item,
+.moon-latex-paper .latex-bib-item {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.35rem 0;
+  font-size: 0.92em;
+}
+
+.moon-latex-paper .latex-footnote-num,
+.moon-latex-paper .latex-bib-num {
+  font-weight: 700;
+  color: #0f766e;
+  flex-shrink: 0;
+}
+
+.moon-latex-paper .latex-link {
+  color: #0f766e;
+  text-decoration: underline;
+}
+
+.moon-latex-paper .latex-page-break {
+  margin: 1.5rem 0;
+  border-top: 1.5px dashed #cbd5e1;
+  text-align: center;
+}
+
+.moon-latex-paper .latex-page-break span {
+  position: relative;
+  top: -0.65em;
+  background: #ffffff;
+  padding: 0 0.6rem;
+  font-size: 0.72em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
 .moon-reduce-motion *,
 .moon-reduce-motion *::before,
 .moon-reduce-motion *::after {

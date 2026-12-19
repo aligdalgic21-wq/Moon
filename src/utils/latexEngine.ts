@@ -1,0 +1,2734 @@
+import type { MoonLatexData } from "../types/workspace";
+
+export interface LatexDiagnostic {
+  line: number;
+  severity: "error" | "warning";
+  message: string;
+}
+
+export interface LatexOutlineItem {
+  id: string;
+  level: 1 | 2 | 3;
+  number: string;
+  title: string;
+  line: number;
+}
+
+export interface LatexCompiledPage {
+  pageNumber: number;
+  html: string;
+}
+
+export interface CompiledLatexResult {
+  html: string;
+  pages: LatexCompiledPage[];
+  title: string;
+  author: string;
+  date: string;
+  outline: LatexOutlineItem[];
+  diagnostics: LatexDiagnostic[];
+  wordCount: number;
+  equationCount: number;
+  sectionCount: number;
+  compileMs: number;
+}
+
+export interface LatexStarterTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  paperSize: "letter" | "a4";
+  theme: "classic" | "modern" | "academic-serif";
+  source: string;
+}
+
+/* ==================== HTML ESCAPING ==================== */
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isSafeHref(url: string): boolean {
+  const t = url.trim().toLowerCase();
+  return t.startsWith("https://") || t.startsWith("http://") || t.startsWith("mailto:");
+}
+
+function sanitizeCssColor(raw: string): string | null {
+  const c = raw.trim().toLowerCase();
+  const named: Record<string, string> = {
+    red: "#DC2626",
+    blue: "#2563EB",
+    green: "#15803D",
+    teal: "#0F766E",
+    navy: "#1E3A8A",
+    purple: "#7C3AED",
+    violet: "#6D28D9",
+    orange: "#EA580C",
+    amber: "#B45309",
+    gray: "#64748B",
+    grey: "#64748B",
+    black: "#0F172A",
+    white: "#FFFFFF",
+    crimson: "#B81D24",
+    emerald: "#059669",
+    indigo: "#4338CA",
+    cyan: "#0891B2",
+    magenta: "#C026D3",
+    brown: "#78350F",
+    yellow: "#CA8A04",
+  };
+  if (named[c]) return named[c];
+  if (/^#[0-9a-f]{3,6}$/i.test(c)) return c;
+  return null;
+}
+
+/* ==================== SYMBOL & FONT TABLES ==================== */
+
+const GREEK_AND_SYMBOLS: Record<string, { ch: string; tag: "mi" | "mo" }> = {
+  // Lowercase Greek
+  alpha: { ch: "α", tag: "mi" },
+  beta: { ch: "β", tag: "mi" },
+  gamma: { ch: "γ", tag: "mi" },
+  delta: { ch: "δ", tag: "mi" },
+  epsilon: { ch: "ϵ", tag: "mi" },
+  varepsilon: { ch: "ε", tag: "mi" },
+  zeta: { ch: "ζ", tag: "mi" },
+  eta: { ch: "η", tag: "mi" },
+  theta: { ch: "θ", tag: "mi" },
+  vartheta: { ch: "ϑ", tag: "mi" },
+  iota: { ch: "ι", tag: "mi" },
+  kappa: { ch: "κ", tag: "mi" },
+  lambda: { ch: "λ", tag: "mi" },
+  mu: { ch: "μ", tag: "mi" },
+  nu: { ch: "ν", tag: "mi" },
+  xi: { ch: "ξ", tag: "mi" },
+  pi: { ch: "π", tag: "mi" },
+  varpi: { ch: "ϖ", tag: "mi" },
+  rho: { ch: "ρ", tag: "mi" },
+  varrho: { ch: "ϱ", tag: "mi" },
+  sigma: { ch: "σ", tag: "mi" },
+  varsigma: { ch: "ς", tag: "mi" },
+  tau: { ch: "τ", tag: "mi" },
+  upsilon: { ch: "υ", tag: "mi" },
+  phi: { ch: "ϕ", tag: "mi" },
+  varphi: { ch: "φ", tag: "mi" },
+  chi: { ch: "χ", tag: "mi" },
+  psi: { ch: "ψ", tag: "mi" },
+  omega: { ch: "ω", tag: "mi" },
+  // Uppercase Greek
+  Gamma: { ch: "Γ", tag: "mi" },
+  Delta: { ch: "Δ", tag: "mi" },
+  Theta: { ch: "Θ", tag: "mi" },
+  Lambda: { ch: "Λ", tag: "mi" },
+  Xi: { ch: "Ξ", tag: "mi" },
+  Pi: { ch: "Π", tag: "mi" },
+  Sigma: { ch: "Σ", tag: "mi" },
+  Upsilon: { ch: "Υ", tag: "mi" },
+  Phi: { ch: "Φ", tag: "mi" },
+  Psi: { ch: "Ψ", tag: "mi" },
+  Omega: { ch: "Ω", tag: "mi" },
+  // Constants & Special Letters
+  infty: { ch: "∞", tag: "mi" },
+  partial: { ch: "∂", tag: "mo" },
+  nabla: { ch: "∇", tag: "mo" },
+  hbar: { ch: "ℏ", tag: "mi" },
+  ell: { ch: "ℓ", tag: "mi" },
+  imath: { ch: "ı", tag: "mi" },
+  jmath: { ch: "ȷ", tag: "mi" },
+  Re: { ch: "ℜ", tag: "mi" },
+  Im: { ch: "ℑ", tag: "mi" },
+  aleph: { ch: "ℵ", tag: "mi" },
+  wp: { ch: "℘", tag: "mi" },
+  emptyset: { ch: "∅", tag: "mi" },
+  varnothing: { ch: "∅", tag: "mi" },
+  // Arithmetic & Binary Operators
+  pm: { ch: "±", tag: "mo" },
+  mp: { ch: "∓", tag: "mo" },
+  times: { ch: "×", tag: "mo" },
+  div: { ch: "÷", tag: "mo" },
+  cdot: { ch: "·", tag: "mo" },
+  ast: { ch: "∗", tag: "mo" },
+  star: { ch: "⋆", tag: "mo" },
+  circ: { ch: "∘", tag: "mo" },
+  bullet: { ch: "•", tag: "mo" },
+  oplus: { ch: "⊕", tag: "mo" },
+  ominus: { ch: "⊖", tag: "mo" },
+  otimes: { ch: "⊗", tag: "mo" },
+  odot: { ch: "⊙", tag: "mo" },
+  wedge: { ch: "∧", tag: "mo" },
+  vee: { ch: "∨", tag: "mo" },
+  land: { ch: "∧", tag: "mo" },
+  lor: { ch: "∨", tag: "mo" },
+  neg: { ch: "¬", tag: "mo" },
+  lnot: { ch: "¬", tag: "mo" },
+  setminus: { ch: "∖", tag: "mo" },
+  cap: { ch: "∩", tag: "mo" },
+  cup: { ch: "∪", tag: "mo" },
+  uplus: { ch: "⊎", tag: "mo" },
+  sqcap: { ch: "⊓", tag: "mo" },
+  sqcup: { ch: "⊔", tag: "mo" },
+  dagger: { ch: "†", tag: "mo" },
+  ddagger: { ch: "‡", tag: "mo" },
+  // Relations
+  leq: { ch: "≤", tag: "mo" },
+  le: { ch: "≤", tag: "mo" },
+  geq: { ch: "≥", tag: "mo" },
+  ge: { ch: "≥", tag: "mo" },
+  neq: { ch: "≠", tag: "mo" },
+  ne: { ch: "≠", tag: "mo" },
+  equiv: { ch: "≡", tag: "mo" },
+  approx: { ch: "≈", tag: "mo" },
+  sim: { ch: "∼", tag: "mo" },
+  simeq: { ch: "≃", tag: "mo" },
+  cong: { ch: "≅", tag: "mo" },
+  propto: { ch: "∝", tag: "mo" },
+  ll: { ch: "≪", tag: "mo" },
+  gg: { ch: "≫", tag: "mo" },
+  prec: { ch: "≺", tag: "mo" },
+  succ: { ch: "≻", tag: "mo" },
+  preceq: { ch: "⪯", tag: "mo" },
+  succeq: { ch: "⪰", tag: "mo" },
+  subset: { ch: "⊂", tag: "mo" },
+  supset: { ch: "⊃", tag: "mo" },
+  subseteq: { ch: "⊆", tag: "mo" },
+  supseteq: { ch: "⊇", tag: "mo" },
+  in: { ch: "∈", tag: "mo" },
+  notin: { ch: "∉", tag: "mo" },
+  ni: { ch: "∋", tag: "mo" },
+  mid: { ch: "∣", tag: "mo" },
+  parallel: { ch: "∥", tag: "mo" },
+  perp: { ch: "⊥", tag: "mo" },
+  vdash: { ch: "⊢", tag: "mo" },
+  models: { ch: "⊨", tag: "mo" },
+  bowtie: { ch: "⋈", tag: "mo" },
+  // Quantifiers & Arrows
+  forall: { ch: "∀", tag: "mo" },
+  exists: { ch: "∃", tag: "mo" },
+  nexists: { ch: "∄", tag: "mo" },
+  to: { ch: "→", tag: "mo" },
+  rightarrow: { ch: "→", tag: "mo" },
+  leftarrow: { ch: "←", tag: "mo" },
+  gets: { ch: "←", tag: "mo" },
+  leftrightarrow: { ch: "↔", tag: "mo" },
+  Rightarrow: { ch: "⇒", tag: "mo" },
+  Leftarrow: { ch: "⇐", tag: "mo" },
+  Leftrightarrow: { ch: "⇔", tag: "mo" },
+  implies: { ch: "⟹", tag: "mo" },
+  impliedby: { ch: "⟸", tag: "mo" },
+  iff: { ch: "⟺", tag: "mo" },
+  longrightarrow: { ch: "⟶", tag: "mo" },
+  longleftarrow: { ch: "⟵", tag: "mo" },
+  longleftrightarrow: { ch: "⟷", tag: "mo" },
+  mapsto: { ch: "↦", tag: "mo" },
+  uparrow: { ch: "↑", tag: "mo" },
+  downarrow: { ch: "↓", tag: "mo" },
+  updownarrow: { ch: "↕", tag: "mo" },
+  nearrow: { ch: "↗", tag: "mo" },
+  searrow: { ch: "↘", tag: "mo" },
+  // Dots & Geometry
+  cdots: { ch: "⋯", tag: "mo" },
+  ldots: { ch: "…", tag: "mo" },
+  dots: { ch: "…", tag: "mo" },
+  vdots: { ch: "⋮", tag: "mo" },
+  ddots: { ch: "⋱", tag: "mo" },
+  angle: { ch: "∠", tag: "mo" },
+  triangle: { ch: "△", tag: "mo" },
+  square: { ch: "□", tag: "mo" },
+  blacksquare: { ch: "■", tag: "mo" },
+  checkmark: { ch: "✓", tag: "mo" },
+  degree: { ch: "°", tag: "mo" },
+  prime: { ch: "′", tag: "mo" },
+  therefore: { ch: "∴", tag: "mo" },
+  because: { ch: "∵", tag: "mo" },
+  // Delimiters
+  langle: { ch: "⟨", tag: "mo" },
+  rangle: { ch: "⟩", tag: "mo" },
+  lfloor: { ch: "⌊", tag: "mo" },
+  rfloor: { ch: "⌋", tag: "mo" },
+  lceil: { ch: "⌈", tag: "mo" },
+  rceil: { ch: "⌉", tag: "mo" },
+  lbrace: { ch: "{", tag: "mo" },
+  rbrace: { ch: "}", tag: "mo" },
+  vert: { ch: "|", tag: "mo" },
+  Vert: { ch: "‖", tag: "mo" },
+  "|": { ch: "‖", tag: "mo" },
+};
+
+const BIG_OPERATORS: Record<string, string> = {
+  sum: "∑",
+  prod: "∏",
+  coprod: "∐",
+  int: "∫",
+  iint: "∬",
+  iiint: "∭",
+  oint: "∮",
+  bigcup: "⋃",
+  bigcap: "⋂",
+  bigoplus: "⨁",
+  bigotimes: "⨂",
+  bigvee: "⋁",
+  bigwedge: "⋀",
+  bigsqcup: "⨆",
+};
+
+const LIMIT_FUNCTIONS = new Set([
+  "lim",
+  "limsup",
+  "liminf",
+  "sup",
+  "inf",
+  "max",
+  "min",
+  "argmax",
+  "argmin",
+  "det",
+  "Pr",
+]);
+
+const NAMED_FUNCTIONS = new Set([
+  "sin",
+  "cos",
+  "tan",
+  "cot",
+  "sec",
+  "csc",
+  "arcsin",
+  "arccos",
+  "arctan",
+  "sinh",
+  "cosh",
+  "tanh",
+  "coth",
+  "log",
+  "ln",
+  "lg",
+  "exp",
+  "dim",
+  "ker",
+  "deg",
+  "gcd",
+  "lcm",
+  "arg",
+  "hom",
+  "mod",
+  "rank",
+  "tr",
+  "span",
+  "sgn",
+  "Var",
+  "Cov",
+]);
+
+const DOUBLE_STRUCK: Record<string, string> = {
+  A: "𝔸", B: "𝔹", C: "ℂ", D: "𝔻", E: "𝔼", F: "𝔽", G: "𝔾", H: "ℍ",
+  I: "𝕀", J: "𝕁", K: "𝕂", L: "𝕃", M: "𝕄", N: "ℕ", O: "𝕆", P: "ℙ",
+  Q: "ℚ", R: "ℝ", S: "𝕊", T: "𝕋", U: "𝕌", V: "𝕍", W: "𝕎", X: "𝕏",
+  Y: "𝕐", Z: "ℤ", "0": "𝟘", "1": "𝟙",
+};
+
+const CALLIGRAPHIC: Record<string, string> = {
+  A: "𝒜", B: "ℬ", C: "𝒞", D: "𝒟", E: "ℰ", F: "ℱ", G: "𝒢", H: "ℋ",
+  I: "ℐ", J: "𝒥", K: "𝒦", L: "ℒ", M: "ℳ", N: "𝒩", O: "𝒪", P: "𝒫",
+  Q: "𝒬", R: "ℛ", S: "𝒮", T: "𝒯", U: "𝒰", V: "𝒱", W: "𝒲", X: "𝒳",
+  Y: "𝒴", Z: "𝒵",
+};
+
+const FRAKTUR: Record<string, string> = {
+  A: "𝔄", B: "𝔅", C: "ℭ", D: "𝔇", E: "𝔈", F: "𝔉", G: "𝔊", H: "ℌ",
+  I: "ℑ", J: "𝔍", K: "𝔎", L: "𝔏", M: "𝔐", N: "𝔑", O: "𝔒", P: "𝔓",
+  Q: "𝔔", R: "ℜ", S: "𝔖", T: "𝔗", U: "𝔘", V: "𝔙", W: "𝔚", X: "𝔛",
+  Y: "𝔜", Z: "ℨ",
+};
+
+/* ==================== MATH -> MATHML PARSER ==================== */
+
+class MathParser {
+  private src: string;
+  private pos = 0;
+  private displayMode: boolean;
+
+  constructor(src: string, displayMode: boolean) {
+    this.src = src;
+    this.displayMode = displayMode;
+  }
+
+  parse(): string {
+    const inner = this.parseSequence();
+    return `<math xmlns="http://www.w3.org/1998/Math/MathML" display="${
+      this.displayMode ? "block" : "inline"
+    }"><mrow>${inner}</mrow></math>`;
+  }
+
+  private eof(): boolean {
+    return this.pos >= this.src.length;
+  }
+
+  private peek(): string {
+    return this.src[this.pos] || "";
+  }
+
+  private skipSpaces(): void {
+    while (!this.eof() && /\s/.test(this.src[this.pos])) {
+      this.pos++;
+    }
+  }
+
+  private readCommandName(): string {
+    if (this.peek() !== "\\") return "";
+    this.pos++; // consume backslash
+    if (this.eof()) return "";
+    const ch = this.src[this.pos];
+    if (/[a-zA-Z]/.test(ch)) {
+      const start = this.pos;
+      while (!this.eof() && /[a-zA-Z]/.test(this.src[this.pos])) {
+        this.pos++;
+      }
+      return this.src.slice(start, this.pos);
+    }
+    this.pos++;
+    return ch;
+  }
+
+  private readRawBraceGroup(): string {
+    this.skipSpaces();
+    if (this.peek() !== "{") {
+      // Single token fallback
+      if (this.peek() === "\\") {
+        const start = this.pos;
+        this.readCommandName();
+        return this.src.slice(start, this.pos);
+      }
+      if (!this.eof()) return this.src[this.pos++];
+      return "";
+    }
+    this.pos++; // consume {
+    let depth = 1;
+    const start = this.pos;
+    while (!this.eof() && depth > 0) {
+      const c = this.src[this.pos];
+      if (c === "\\") {
+        this.pos += 2;
+        continue;
+      }
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      if (depth > 0) this.pos++;
+    }
+    const content = this.src.slice(start, this.pos);
+    if (this.peek() === "}") this.pos++;
+    return content;
+  }
+
+  private readOptionalBracket(): string | null {
+    this.skipSpaces();
+    if (this.peek() !== "[") return null;
+    this.pos++;
+    let depth = 1;
+    const start = this.pos;
+    while (!this.eof() && depth > 0) {
+      const c = this.src[this.pos];
+      if (c === "[") depth++;
+      else if (c === "]") depth--;
+      if (depth > 0) this.pos++;
+    }
+    const content = this.src.slice(start, this.pos);
+    if (this.peek() === "]") this.pos++;
+    return content;
+  }
+
+  private readDelimiter(): string {
+    this.skipSpaces();
+    if (this.eof()) return "";
+    if (this.peek() === ".") {
+      this.pos++;
+      return "";
+    }
+    if (this.peek() === "\\") {
+      const cmd = this.readCommandName();
+      if (cmd === "{" || cmd === "lbrace") return "{";
+      if (cmd === "}" || cmd === "rbrace") return "}";
+      if (cmd === "|" || cmd === "Vert") return "‖";
+      if (cmd === "vert") return "|";
+      if (cmd === "langle") return "⟨";
+      if (cmd === "rangle") return "⟩";
+      if (cmd === "lfloor") return "⌊";
+      if (cmd === "rfloor") return "⌋";
+      if (cmd === "lceil") return "⌈";
+      if (cmd === "rceil") return "⌉";
+      return GREEK_AND_SYMBOLS[cmd]?.ch || cmd;
+    }
+    return this.src[this.pos++];
+  }
+
+  private parseSequence(stopAtRight = false, stopAtBrace = false): string {
+    const parts: string[] = [];
+    while (!this.eof()) {
+      this.skipSpaces();
+      if (this.eof()) break;
+      const ch = this.peek();
+      if (stopAtBrace && ch === "}") {
+        this.pos++;
+        break;
+      }
+      if (stopAtRight && this.src.startsWith("\\right", this.pos)) {
+        break;
+      }
+      parts.push(this.parseAtomWithScripts());
+    }
+    return parts.join("");
+  }
+
+  private parseAtomWithScripts(): string {
+    const { xml: base, isBigOp } = this.parseAtom();
+    let sub: string | null = null;
+    let sup: string | null = null;
+    let primeCount = 0;
+
+    while (!this.eof()) {
+      this.skipSpaces();
+      const ch = this.peek();
+      if (ch === "'") {
+        this.pos++;
+        primeCount++;
+      } else if (ch === "_") {
+        this.pos++;
+        sub = this.parseArgAsMathML();
+      } else if (ch === "^") {
+        this.pos++;
+        sup = this.parseArgAsMathML();
+      } else {
+        break;
+      }
+    }
+
+    if (primeCount > 0) {
+      const primes = `<mo>${"′".repeat(primeCount)}</mo>`;
+      sup = sup ? `<mrow>${primes}${sup}</mrow>` : primes;
+    }
+
+    if (sub && sup) {
+      if (isBigOp && this.displayMode) {
+        return `<munderover>${base}${sub}${sup}</munderover>`;
+      }
+      return `<msubsup>${base}${sub}${sup}</msubsup>`;
+    }
+    if (sub) {
+      if (isBigOp && this.displayMode) {
+        return `<munder>${base}${sub}</munder>`;
+      }
+      return `<msub>${base}${sub}</msub>`;
+    }
+    if (sup) {
+      if (isBigOp && this.displayMode) {
+        return `<mover>${base}${sup}</mover>`;
+      }
+      return `<msup>${base}${sup}</msup>`;
+    }
+    return base;
+  }
+
+  private parseArgAsMathML(): string {
+    this.skipSpaces();
+    if (this.peek() === "{") {
+      this.pos++;
+      const inner = this.parseSequence(false, true);
+      return `<mrow>${inner}</mrow>`;
+    }
+    const { xml } = this.parseAtom();
+    return xml;
+  }
+
+  private parseAtom(): { xml: string; isBigOp: boolean } {
+    this.skipSpaces();
+    if (this.eof()) return { xml: "", isBigOp: false };
+
+    const ch = this.peek();
+    if (ch === "{") {
+      this.pos++;
+      const inner = this.parseSequence(false, true);
+      return { xml: `<mrow>${inner}</mrow>`, isBigOp: false };
+    }
+    if (ch === "}") {
+      this.pos++;
+      return { xml: "", isBigOp: false };
+    }
+
+    if (ch === "\\") {
+      const cmd = this.readCommandName();
+      return this.handleCommand(cmd);
+    }
+
+    // Numbers (digits + optional decimal point)
+    if (/[0-9]/.test(ch)) {
+      const start = this.pos;
+      while (!this.eof() && /[0-9.]/.test(this.src[this.pos])) {
+        this.pos++;
+      }
+      return { xml: `<mn>${escapeHtml(this.src.slice(start, this.pos))}</mn>`, isBigOp: false };
+    }
+
+    // Single Latin variable
+    if (/[a-zA-Z]/.test(ch)) {
+      this.pos++;
+      return { xml: `<mi>${escapeHtml(ch)}</mi>`, isBigOp: false };
+    }
+
+    // Operators and punctuation
+    this.pos++;
+    if (ch === "-") return { xml: `<mo>−</mo>`, isBigOp: false };
+    if (ch === "~") return { xml: `<mspace width="0.33em"/>`, isBigOp: false };
+    return { xml: `<mo>${escapeHtml(ch)}</mo>`, isBigOp: false };
+  }
+
+  private handleCommand(cmd: string): { xml: string; isBigOp: boolean } {
+    // Spacing commands
+    if (cmd === "," || cmd === "thinspace") return { xml: `<mspace width="0.17em"/>`, isBigOp: false };
+    if (cmd === ";" || cmd === ":") return { xml: `<mspace width="0.28em"/>`, isBigOp: false };
+    if (cmd === "!" ) return { xml: `<mspace width="-0.12em"/>`, isBigOp: false };
+    if (cmd === "quad") return { xml: `<mspace width="1em"/>`, isBigOp: false };
+    if (cmd === "qquad") return { xml: `<mspace width="2em"/>`, isBigOp: false };
+    if (cmd === " ") return { xml: `<mspace width="0.35em"/>`, isBigOp: false };
+    if (cmd === "\\" || cmd === "newline") return { xml: `<mspace linebreak="newline"/>`, isBigOp: false };
+    if (cmd === "limits" || cmd === "nolimits" || cmd === "displaystyle" || cmd === "textstyle" || cmd === "scriptstyle") {
+      return { xml: "", isBigOp: false };
+    }
+    if (cmd === "nonumber" || cmd === "notag") {
+      return { xml: "", isBigOp: false };
+    }
+    if (cmd === "label" || cmd === "tag") {
+      this.readRawBraceGroup();
+      return { xml: "", isBigOp: false };
+    }
+    if (cmd === "big" || cmd === "Big" || cmd === "bigg" || cmd === "Bigg" || cmd === "bigl" || cmd === "bigr" || cmd === "Bigl" || cmd === "Bigr") {
+      const d = this.readDelimiter();
+      return { xml: d ? `<mo stretchy="true">${escapeHtml(d)}</mo>` : "", isBigOp: false };
+    }
+
+    // Fractions & Binomials
+    if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
+      const num = this.parseArgAsMathML();
+      const den = this.parseArgAsMathML();
+      return { xml: `<mfrac>${num}${den}</mfrac>`, isBigOp: false };
+    }
+    if (cmd === "binom" || cmd === "dbinom" || cmd === "tbinom") {
+      const n = this.parseArgAsMathML();
+      const k = this.parseArgAsMathML();
+      return {
+        xml: `<mrow><mo stretchy="true">(</mo><mfrac linethickness="0">${n}${k}</mfrac><mo stretchy="true">)</mo></mrow>`,
+        isBigOp: false,
+      };
+    }
+
+    // Roots
+    if (cmd === "sqrt") {
+      const opt = this.readOptionalBracket();
+      const body = this.parseArgAsMathML();
+      if (opt !== null) {
+        const idxXml = new MathParser(opt, false).parseSequence();
+        return { xml: `<mroot>${body}<mrow>${idxXml}</mrow></mroot>`, isBigOp: false };
+      }
+      return { xml: `<msqrt>${body}</msqrt>`, isBigOp: false };
+    }
+
+    // Stretchy delimiters \left ... \right
+    if (cmd === "left") {
+      const open = this.readDelimiter();
+      const inner = this.parseSequence(true, false);
+      let close = "";
+      if (this.src.startsWith("\\right", this.pos)) {
+        this.pos += 6;
+        close = this.readDelimiter();
+      }
+      return {
+        xml: `<mrow>${open ? `<mo stretchy="true">${escapeHtml(open)}</mo>` : ""}<mrow>${inner}</mrow>${
+          close ? `<mo stretchy="true">${escapeHtml(close)}</mo>` : ""
+        }</mrow>`,
+        isBigOp: false,
+      };
+    }
+    if (cmd === "middle") {
+      const mid = this.readDelimiter();
+      return { xml: mid ? `<mo stretchy="true">${escapeHtml(mid)}</mo>` : "", isBigOp: false };
+    }
+
+    // Accents & Over/Under decorations
+    const accentMap: Record<string, string> = {
+      hat: "^",
+      widehat: "^",
+      bar: "¯",
+      overline: "¯",
+      tilde: "~",
+      widetilde: "~",
+      vec: "→",
+      dot: "˙",
+      ddot: "¨",
+      check: "ˇ",
+      breve: "˘",
+    };
+    if (accentMap[cmd]) {
+      const body = this.parseArgAsMathML();
+      return {
+        xml: `<mover accent="true">${body}<mo stretchy="true">${accentMap[cmd]}</mo></mover>`,
+        isBigOp: false,
+      };
+    }
+    if (cmd === "underline") {
+      const body = this.parseArgAsMathML();
+      return { xml: `<munder accentunder="true">${body}<mo stretchy="true">_</mo></munder>`, isBigOp: false };
+    }
+    if (cmd === "overbrace") {
+      const body = this.parseArgAsMathML();
+      return { xml: `<mover>${body}<mo stretchy="true">⏞</mo></mover>`, isBigOp: true };
+    }
+    if (cmd === "underbrace") {
+      const body = this.parseArgAsMathML();
+      return { xml: `<munder>${body}<mo stretchy="true">⏟</mo></munder>`, isBigOp: true };
+    }
+    if (cmd === "overset") {
+      const top = this.parseArgAsMathML();
+      const base = this.parseArgAsMathML();
+      return { xml: `<mover>${base}${top}</mover>`, isBigOp: false };
+    }
+    if (cmd === "underset") {
+      const bot = this.parseArgAsMathML();
+      const base = this.parseArgAsMathML();
+      return { xml: `<munder>${base}${bot}</munder>`, isBigOp: false };
+    }
+    if (cmd === "boxed") {
+      const body = this.parseArgAsMathML();
+      return {
+        xml: `<mrow style="border:1px solid currentColor;padding:2px 6px;border-radius:3px">${body}</mrow>`,
+        isBigOp: false,
+      };
+    }
+
+    // Color in math
+    if (cmd === "color" || cmd === "textcolor") {
+      const colRaw = this.readRawBraceGroup();
+      const col = sanitizeCssColor(colRaw) || "currentColor";
+      if (cmd === "textcolor") {
+        const body = this.parseArgAsMathML();
+        return { xml: `<mrow style="color:${col}">${body}</mrow>`, isBigOp: false };
+      }
+      return { xml: "", isBigOp: false };
+    }
+
+    // Text & Math Font Styles
+    if (cmd === "text" || cmd === "textrm" || cmd === "mbox" || cmd === "hbox") {
+      const raw = this.readRawBraceGroup();
+      return { xml: `<mtext>${escapeHtml(raw)}</mtext>`, isBigOp: false };
+    }
+    if (cmd === "textbf") {
+      const raw = this.readRawBraceGroup();
+      return { xml: `<mtext style="font-weight:700">${escapeHtml(raw)}</mtext>`, isBigOp: false };
+    }
+    if (cmd === "textit") {
+      const raw = this.readRawBraceGroup();
+      return { xml: `<mtext style="font-style:italic">${escapeHtml(raw)}</mtext>`, isBigOp: false };
+    }
+    if (cmd === "operatorname") {
+      const raw = this.readRawBraceGroup();
+      return { xml: `<mo form="prefix">${escapeHtml(raw)}</mo>`, isBigOp: true };
+    }
+    if (cmd === "mathbb") {
+      const raw = this.readRawBraceGroup();
+      const mapped = raw
+        .split("")
+        .map((c) => DOUBLE_STRUCK[c] || c)
+        .join("");
+      return { xml: `<mi mathvariant="normal">${escapeHtml(mapped)}</mi>`, isBigOp: false };
+    }
+    if (cmd === "mathcal" || cmd === "mathscr") {
+      const raw = this.readRawBraceGroup();
+      const mapped = raw
+        .split("")
+        .map((c) => CALLIGRAPHIC[c] || c)
+        .join("");
+      return { xml: `<mi mathvariant="normal">${escapeHtml(mapped)}</mi>`, isBigOp: false };
+    }
+    if (cmd === "mathfrak") {
+      const raw = this.readRawBraceGroup();
+      const mapped = raw
+        .split("")
+        .map((c) => FRAKTUR[c] || c)
+        .join("");
+      return { xml: `<mi mathvariant="normal">${escapeHtml(mapped)}</mi>`, isBigOp: false };
+    }
+    if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "bm") {
+      const body = this.parseArgAsMathML();
+      return { xml: `<mrow style="font-weight:700">${body}</mrow>`, isBigOp: false };
+    }
+    if (cmd === "mathrm" || cmd === "mathsf" || cmd === "mathtt") {
+      const raw = this.readRawBraceGroup();
+      const family =
+        cmd === "mathtt"
+          ? "font-family:var(--font-mono,monospace)"
+          : cmd === "mathsf"
+          ? "font-family:Inter,sans-serif"
+          : "font-style:normal";
+      return { xml: `<mi mathvariant="normal" style="${family}">${escapeHtml(raw)}</mi>`, isBigOp: false };
+    }
+    if (cmd === "pmod") {
+      const raw = this.parseArgAsMathML();
+      return {
+        xml: `<mrow><mspace width="0.4em"/><mo>(</mo><mi mathvariant="normal">mod</mi><mspace width="0.25em"/>${raw}<mo>)</mo></mrow>`,
+        isBigOp: false,
+      };
+    }
+
+    // Matrix / Cases / Array environments inside math
+    if (cmd === "begin") {
+      const envName = this.readRawBraceGroup().trim();
+      if (envName === "array") {
+        // Consume column spec like {cc}
+        this.readRawBraceGroup();
+      }
+      const endMarker = `\\end{${envName}}`;
+      const endIdx = this.src.indexOf(endMarker, this.pos);
+      const innerRaw = endIdx >= 0 ? this.src.slice(this.pos, endIdx) : this.src.slice(this.pos);
+      this.pos = endIdx >= 0 ? endIdx + endMarker.length : this.src.length;
+      return { xml: this.renderMathEnvironment(envName, innerRaw), isBigOp: false };
+    }
+
+    // Big Operators (\sum, \int, \prod, ...)
+    if (BIG_OPERATORS[cmd]) {
+      return {
+        xml: `<mo largeop="true" movablelimits="true">${BIG_OPERATORS[cmd]}</mo>`,
+        isBigOp: true,
+      };
+    }
+
+    // Limit-taking named operators (\lim, \sup, \inf, \max, \min, ...)
+    if (LIMIT_FUNCTIONS.has(cmd)) {
+      return {
+        xml: `<mo movablelimits="true">${escapeHtml(cmd)}</mo>`,
+        isBigOp: true,
+      };
+    }
+
+    // Standard upright math functions (\sin, \cos, \log, ...)
+    if (NAMED_FUNCTIONS.has(cmd)) {
+      return {
+        xml: `<mi mathvariant="normal">${escapeHtml(cmd)}</mi><mspace width="0.12em"/>`,
+        isBigOp: false,
+      };
+    }
+
+    // Greek letters & standard symbols
+    const sym = GREEK_AND_SYMBOLS[cmd];
+    if (sym) {
+      return { xml: `<${sym.tag}>${escapeHtml(sym.ch)}</${sym.tag}>`, isBigOp: false };
+    }
+
+    // Escaped punctuation \{ \} \% \$ \_ \& \#
+    if (cmd === "{" || cmd === "}" || cmd === "%" || cmd === "$" || cmd === "_" || cmd === "&" || cmd === "#") {
+      return { xml: `<mo>${escapeHtml(cmd)}</mo>`, isBigOp: false };
+    }
+
+    // Fallback: render unknown command cleanly
+    return { xml: `<mi mathvariant="normal">${escapeHtml(cmd)}</mi>`, isBigOp: false };
+  }
+
+  private renderMathEnvironment(envName: string, body: string): string {
+    const rows = splitLatexRows(body).filter((r) => r.trim().length > 0);
+    const mtrXml = rows
+      .map((row) => {
+        const cols = splitLatexCols(row);
+        const tds = cols
+          .map((cell) => {
+            const cellXml = new MathParser(cell.trim(), false).parseSequence();
+            return `<mtd>${cellXml}</mtd>`;
+          })
+          .join("");
+        return `<mtr>${tds}</mtr>`;
+      })
+      .join("");
+    const table = `<mtable rowspacing="0.35em" columnspacing="0.8em">${mtrXml}</mtable>`;
+
+    switch (envName) {
+      case "pmatrix":
+        return `<mrow><mo stretchy="true">(</mo>${table}<mo stretchy="true">)</mo></mrow>`;
+      case "bmatrix":
+        return `<mrow><mo stretchy="true">[</mo>${table}<mo stretchy="true">]</mo></mrow>`;
+      case "Bmatrix":
+        return `<mrow><mo stretchy="true">{</mo>${table}<mo stretchy="true">}</mo></mrow>`;
+      case "vmatrix":
+        return `<mrow><mo stretchy="true">|</mo>${table}<mo stretchy="true">|</mo></mrow>`;
+      case "Vmatrix":
+        return `<mrow><mo stretchy="true">‖</mo>${table}<mo stretchy="true">‖</mo></mrow>`;
+      case "cases":
+      case "dcases":
+        return `<mrow><mo stretchy="true">{</mo><mtable rowspacing="0.35em" columnspacing="1em" columnalign="left left">${rows
+          .map((row) => {
+            const cols = splitLatexCols(row);
+            return `<mtr>${cols
+              .map((c) => `<mtd>${new MathParser(c.trim(), false).parseSequence()}</mtd>`)
+              .join("")}</mtr>`;
+          })
+          .join("")}</mtable></mrow>`;
+      default:
+        return table;
+    }
+  }
+}
+
+function splitLatexRows(body: string): string[] {
+  const rows: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (depth === 0 && ch === "\\" && body[i + 1] === "\\") {
+      rows.push(cur);
+      cur = "";
+      i++;
+      // Optional \\[4pt] spacing argument
+      if (body[i + 1] === "[") {
+        const closeB = body.indexOf("]", i + 1);
+        if (closeB > 0) i = closeB;
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) rows.push(cur);
+  return rows;
+}
+
+function splitLatexCols(row: string): string[] {
+  const cols: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (let i = 0; i < row.length; i++) {
+    const ch = row[i];
+    if (ch === "\\" && row[i + 1] === "&") {
+      cur += "\\&";
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (depth === 0 && ch === "&") {
+      cols.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cols.push(cur);
+  return cols;
+}
+
+export function renderLatexMathToMathML(tex: string, displayMode: boolean): string {
+  return new MathParser(tex.trim(), displayMode).parse();
+}
+
+/* ==================== BRACE / MACRO HELPERS ==================== */
+
+function readBalancedBraces(src: string, openPos: number): { value: string; nextPos: number } | null {
+  if (src[openPos] !== "{") return null;
+  let depth = 1;
+  let i = openPos + 1;
+  while (i < src.length && depth > 0) {
+    if (src[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") depth--;
+    i++;
+  }
+  if (depth !== 0) return null;
+  return { value: src.slice(openPos + 1, i - 1), nextPos: i };
+}
+
+function stripLatexComments(source: string): string {
+  return source
+    .split(/\r?\n/)
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === "%" && (i === 0 || line[i - 1] !== "\\")) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+interface MacroDef {
+  name: string;
+  argCount: number;
+  body: string;
+}
+
+function extractMacros(preamble: string): MacroDef[] {
+  const macros: MacroDef[] = [];
+  const rx = /\\(?:re)?newcommand\*?\s*\{\\([a-zA-Z]+)\}(?:\[(\d+)\])?\s*\{/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(preamble)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    const grp = readBalancedBraces(preamble, openIdx);
+    if (grp) {
+      macros.push({
+        name: m[1],
+        argCount: m[2] ? Math.min(3, parseInt(m[2], 10)) : 0,
+        body: grp.value,
+      });
+    }
+  }
+  return macros;
+}
+
+function expandMacros(text: string, macros: MacroDef[]): string {
+  if (macros.length === 0) return text;
+  let out = text;
+  for (const mac of macros) {
+    if (mac.argCount === 0) {
+      const rx = new RegExp(`\\\\${mac.name}(?![a-zA-Z])`, "g");
+      out = out.replace(rx, () => mac.body);
+    } else {
+      const marker = `\\${mac.name}`;
+      let idx = out.indexOf(marker);
+      let guard = 0;
+      while (idx >= 0 && guard < 200) {
+        guard++;
+        const afterName = idx + marker.length;
+        if (/[a-zA-Z]/.test(out[afterName] || "")) {
+          idx = out.indexOf(marker, afterName);
+          continue;
+        }
+        let cursor = afterName;
+        const args: string[] = [];
+        let ok = true;
+        for (let a = 0; a < mac.argCount; a++) {
+          while (cursor < out.length && /\s/.test(out[cursor])) cursor++;
+          const grp = readBalancedBraces(out, cursor);
+          if (!grp) {
+            ok = false;
+            break;
+          }
+          args.push(grp.value);
+          cursor = grp.nextPos;
+        }
+        if (!ok) {
+          idx = out.indexOf(marker, afterName);
+          continue;
+        }
+        let replaced = mac.body;
+        args.forEach((val, aIdx) => {
+          replaced = replaced.replace(new RegExp(`#${aIdx + 1}`, "g"), () => val);
+        });
+        out = out.slice(0, idx) + replaced + out.slice(cursor);
+        idx = out.indexOf(marker, idx + replaced.length);
+      }
+    }
+  }
+  return out;
+}
+
+/* ==================== DIAGNOSTICS CHECKER ==================== */
+
+function analyzeLatexDiagnostics(source: string): LatexDiagnostic[] {
+  const diagnostics: LatexDiagnostic[] = [];
+  const lines = source.split(/\r?\n/);
+  const envStack: Array<{ name: string; line: number }> = [];
+  const braceStack: number[] = [];
+  let inVerbatim = false;
+
+  lines.forEach((rawLine, idx) => {
+    const lineNum = idx + 1;
+    // Strip unescaped comment
+    let line = rawLine;
+    for (let i = 0; i < rawLine.length; i++) {
+      if (rawLine[i] === "%" && (i === 0 || rawLine[i - 1] !== "\\")) {
+        line = rawLine.slice(0, i);
+        break;
+      }
+    }
+
+    if (/\\begin\{(verbatim|lstlisting|minted)\}/.test(line)) {
+      inVerbatim = true;
+      envStack.push({ name: "verbatim-like", line: lineNum });
+      return;
+    }
+    if (inVerbatim) {
+      if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) {
+        inVerbatim = false;
+        if (envStack.length > 0 && envStack[envStack.length - 1].name === "verbatim-like") {
+          envStack.pop();
+        }
+      }
+      return;
+    }
+
+    // Check \begin{} and \end{}
+    const envRx = /\\(begin|end)\{([^}]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = envRx.exec(line)) !== null) {
+      const kind = m[1];
+      const name = m[2].trim();
+      if (kind === "begin") {
+        envStack.push({ name, line: lineNum });
+      } else {
+        const top = envStack[envStack.length - 1];
+        if (!top) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            message: `Unexpected \\end{${name}} without matching \\begin{${name}}.`,
+          });
+        } else if (top.name !== name) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            message: `Mismatched environment: expected \\end{${top.name}} (opened on line ${top.line}), found \\end{${name}}.`,
+          });
+          envStack.pop();
+        } else {
+          envStack.pop();
+        }
+      }
+    }
+
+    // Check unescaped braces & inline $ balance per line
+    let inlineDollars = 0;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === "{") braceStack.push(lineNum);
+      else if (c === "}") {
+        if (braceStack.length === 0) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            message: "Extra closing brace '}' with no matching '{'.",
+          });
+        } else {
+          braceStack.pop();
+        }
+      } else if (c === "$") {
+        if (line[i + 1] === "$") {
+          i++;
+        } else {
+          inlineDollars++;
+        }
+      }
+    }
+    if (inlineDollars % 2 === 1) {
+      diagnostics.push({
+        line: lineNum,
+        severity: "warning",
+        message: "Odd number of inline math '$' delimiters on this line.",
+      });
+    }
+  });
+
+  for (const unclosed of envStack) {
+    if (unclosed.name !== "verbatim-like") {
+      diagnostics.push({
+        line: unclosed.line,
+        severity: "error",
+        message: `Unclosed environment \\begin{${unclosed.name}}.`,
+      });
+    }
+  }
+  if (braceStack.length > 0) {
+    diagnostics.push({
+      line: braceStack[braceStack.length - 1],
+      severity: "error",
+      message: `${braceStack.length} unclosed '{' brace${braceStack.length > 1 ? "s" : ""}.`,
+    });
+  }
+
+  return diagnostics.slice(0, 16);
+}
+
+/* ==================== FULL DOCUMENT COMPILER ==================== */
+
+interface PageFootnote {
+  num: number;
+  html: string;
+}
+
+interface CompileContext {
+  outline: LatexOutlineItem[];
+  pageFootnotes: PageFootnote[];
+  pageNumbers: number[];
+  labels: Map<string, string>;
+  bibKeys: Map<string, number>;
+  sec1: number;
+  sec2: number;
+  sec3: number;
+  eqNum: number;
+  totalEquations: number;
+  thmCount: number;
+  figCount: number;
+  tblCount: number;
+  footnoteCount: number;
+  pageNum: number;
+  customCounters: Map<string, number>;
+  title: string;
+  author: string;
+  date: string;
+}
+
+function getCounterValue(ctx: CompileContext, rawName: string): number {
+  const name = rawName.trim().toLowerCase();
+  switch (name) {
+    case "section":
+      return ctx.sec1;
+    case "subsection":
+      return ctx.sec2;
+    case "subsubsection":
+      return ctx.sec3;
+    case "equation":
+      return ctx.eqNum;
+    case "figure":
+      return ctx.figCount;
+    case "table":
+      return ctx.tblCount;
+    case "footnote":
+      return ctx.footnoteCount;
+    case "page":
+      return ctx.pageNum;
+    case "theorem":
+    case "lemma":
+    case "proposition":
+    case "corollary":
+    case "definition":
+    case "example":
+    case "remark":
+    case "callout":
+      return ctx.thmCount;
+    default:
+      return ctx.customCounters.get(name) ?? 0;
+  }
+}
+
+function setCounterValue(ctx: CompileContext, rawName: string, value: number): void {
+  if (!Number.isFinite(value)) return;
+  const val = Math.trunc(value);
+  const name = rawName.trim().toLowerCase();
+  switch (name) {
+    case "section":
+      ctx.sec1 = val;
+      break;
+    case "subsection":
+      ctx.sec2 = val;
+      break;
+    case "subsubsection":
+      ctx.sec3 = val;
+      break;
+    case "equation":
+      ctx.eqNum = val;
+      break;
+    case "figure":
+      ctx.figCount = val;
+      break;
+    case "table":
+      ctx.tblCount = val;
+      break;
+    case "footnote":
+      ctx.footnoteCount = val;
+      break;
+    case "page":
+      ctx.pageNum = val;
+      if (ctx.pageNumbers.length > 0) {
+        ctx.pageNumbers[ctx.pageNumbers.length - 1] = val;
+      }
+      break;
+    case "theorem":
+    case "lemma":
+    case "proposition":
+    case "corollary":
+    case "definition":
+    case "example":
+    case "remark":
+    case "callout":
+      ctx.thmCount = val;
+      break;
+    default:
+      ctx.customCounters.set(name, val);
+      break;
+  }
+}
+
+function stepCounterValue(ctx: CompileContext, rawName: string): void {
+  const name = rawName.trim().toLowerCase();
+  setCounterValue(ctx, name, getCounterValue(ctx, name) + 1);
+  if (name === "section") {
+    ctx.sec2 = 0;
+    ctx.sec3 = 0;
+  } else if (name === "subsection") {
+    ctx.sec3 = 0;
+  }
+}
+
+function parseCounterArg(raw: string, ctx: CompileContext): number | null {
+  const trimmed = raw.trim();
+  const valMatch = /^\\value\{([^}]+)\}$/.exec(trimmed);
+  if (valMatch) {
+    return getCounterValue(ctx, valMatch[1]);
+  }
+  const parsed = parseInt(trimmed, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function formatRoman(num: number, upper: boolean): string {
+  if (num <= 0) return String(num);
+  const pairs: Array<[number, string]> = [
+    [1000, "M"],
+    [900, "CM"],
+    [500, "D"],
+    [400, "CD"],
+    [100, "C"],
+    [90, "XC"],
+    [50, "L"],
+    [40, "XL"],
+    [10, "X"],
+    [9, "IX"],
+    [5, "V"],
+    [4, "IV"],
+    [1, "I"],
+  ];
+  let n = Math.min(3999, num);
+  let res = "";
+  for (const [v, s] of pairs) {
+    while (n >= v) {
+      res += s;
+      n -= v;
+    }
+  }
+  return upper ? res : res.toLowerCase();
+}
+
+function formatAlph(num: number, upper: boolean): string {
+  if (num < 1 || num > 26) return String(num);
+  return String.fromCharCode((upper ? 64 : 96) + num);
+}
+
+function tryConsumeCounterCommand(
+  src: string,
+  cmd: string,
+  afterCmd: number,
+  ctx: CompileContext
+): number | null {
+  if (cmd === "setcounter" || cmd === "addtocounter") {
+    let cursor = afterCmd;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    const nameGrp = readBalancedBraces(src, cursor);
+    if (!nameGrp) return null;
+    cursor = nameGrp.nextPos;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    const valGrp = readBalancedBraces(src, cursor);
+    if (!valGrp) return null;
+    const num = parseCounterArg(valGrp.value, ctx);
+    if (num !== null) {
+      if (cmd === "setcounter") {
+        setCounterValue(ctx, nameGrp.value, num);
+      } else {
+        setCounterValue(ctx, nameGrp.value, getCounterValue(ctx, nameGrp.value) + num);
+      }
+    }
+    return valGrp.nextPos;
+  }
+  if (cmd === "stepcounter" || cmd === "refstepcounter") {
+    let cursor = afterCmd;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    const nameGrp = readBalancedBraces(src, cursor);
+    if (!nameGrp) return null;
+    stepCounterValue(ctx, nameGrp.value);
+    return nameGrp.nextPos;
+  }
+  if (cmd === "newcounter") {
+    let cursor = afterCmd;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    const nameGrp = readBalancedBraces(src, cursor);
+    if (!nameGrp) return null;
+    cursor = nameGrp.nextPos;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    if (src[cursor] === "[") {
+      const cb = src.indexOf("]", cursor);
+      if (cb > cursor) cursor = cb + 1;
+    }
+    const key = nameGrp.value.trim().toLowerCase();
+    if (!ctx.customCounters.has(key)) {
+      ctx.customCounters.set(key, 0);
+    }
+    return cursor;
+  }
+  return null;
+}
+
+function applyPreambleCounters(preamble: string, ctx: CompileContext): void {
+  const rx = /\\(setcounter|addtocounter|stepcounter|refstepcounter|newcounter)(?![a-zA-Z])/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(preamble)) !== null) {
+    const nextPos = tryConsumeCounterCommand(preamble, m[1], m.index + m[0].length, ctx);
+    if (nextPos !== null) {
+      rx.lastIndex = nextPos;
+    }
+  }
+}
+
+function renderFootnotesBlock(footnotes: PageFootnote[]): string {
+  if (footnotes.length === 0) return "";
+  const fnList = footnotes
+    .map(
+      (fn) =>
+        `<div class="latex-footnote-item"><span class="latex-footnote-num">${fn.num}.</span><span>${fn.html}</span></div>`
+    )
+    .join("");
+  return `<footer class="latex-footnotes"><hr class="latex-footnote-rule"/>${fnList}</footer>`;
+}
+
+export function compileLatexDocument(source: string): CompiledLatexResult {
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const diagnostics = analyzeLatexDiagnostics(source);
+
+  const rawLines = source.split(/\r?\n/);
+  // Pre-scan section line numbers from raw source so outline jumps land on exact source lines
+  const sectionLineMap: Array<{ title: string; line: number }> = [];
+  rawLines.forEach((ln, idx) => {
+    const m = /\\(section|subsection|subsubsection)\*?\{([^}]*)\}/.exec(ln);
+    if (m) {
+      sectionLineMap.push({ title: m[2].trim(), line: idx + 1 });
+    }
+  });
+
+  const clean = stripLatexComments(source);
+  const beginDocIdx = clean.indexOf("\\begin{document}");
+  const endDocIdx = clean.lastIndexOf("\\end{document}");
+
+  const preamble = beginDocIdx >= 0 ? clean.slice(0, beginDocIdx) : clean;
+  let body =
+    beginDocIdx >= 0
+      ? clean.slice(beginDocIdx + "\\begin{document}".length, endDocIdx >= 0 ? endDocIdx : undefined)
+      : clean;
+
+  const macros = extractMacros(preamble);
+  body = expandMacros(body, macros);
+
+  const extractMeta = (cmd: string): string => {
+    const marker = `\\${cmd}{`;
+    const idx = clean.indexOf(marker);
+    if (idx < 0) return "";
+    const grp = readBalancedBraces(clean, idx + marker.length - 1);
+    return grp ? grp.value.trim() : "";
+  };
+
+  const todayStr = new Date().toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+
+  const title = extractMeta("title");
+  const author = extractMeta("author");
+  const dateRaw = extractMeta("date");
+  const date = dateRaw ? dateRaw.replace(/\\today/g, todayStr) : todayStr;
+
+  const ctx: CompileContext = {
+    outline: [],
+    pageFootnotes: [],
+    pageNumbers: [1],
+    labels: new Map(),
+    bibKeys: new Map(),
+    sec1: 0,
+    sec2: 0,
+    sec3: 0,
+    eqNum: 0,
+    totalEquations: 0,
+    thmCount: 0,
+    figCount: 0,
+    tblCount: 0,
+    footnoteCount: 0,
+    pageNum: 1,
+    customCounters: new Map(),
+    title,
+    author,
+    date,
+  };
+
+  if (beginDocIdx >= 0) {
+    applyPreambleCounters(preamble, ctx);
+  }
+
+  // Pre-index bibliography items so \cite{key} resolves before the bibliography renders
+  let bibCounter = 0;
+  const bibRx = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
+  let bm: RegExpExecArray | null;
+  while ((bm = bibRx.exec(body)) !== null) {
+    bibCounter++;
+    ctx.bibKeys.set(bm[1].trim(), bibCounter);
+  }
+
+  let sectionCursor = 0;
+  const findSectionLine = (rawTitle: string): number => {
+    for (let i = sectionCursor; i < sectionLineMap.length; i++) {
+      if (sectionLineMap[i].title === rawTitle.trim()) {
+        sectionCursor = i + 1;
+        return sectionLineMap[i].line;
+      }
+    }
+    return 1;
+  };
+
+  // Render body blocks
+  let html = renderBlocks(body, ctx, findSectionLine);
+
+  // Append footnotes for the final page if any exist
+  if (ctx.pageFootnotes.length > 0) {
+    html += renderFootnotesBlock(ctx.pageFootnotes);
+    ctx.pageFootnotes = [];
+  }
+
+  // Resolve \tableofcontents placeholder after outline is complete
+  if (html.includes("<!--MOON_TOC-->")) {
+    const tocItems = ctx.outline
+      .map(
+        (item) =>
+          `<div class="latex-toc-row latex-toc-l${item.level}"><span class="latex-toc-num">${escapeHtml(
+            item.number
+          )}</span><span>${escapeHtml(item.title)}</span></div>`
+      )
+      .join("");
+    const tocHtml = `<nav class="latex-toc"><div class="latex-toc-title">Contents</div>${
+      tocItems || `<div class="latex-muted">No numbered sections yet.</div>`
+    }</nav>`;
+    html = html.replace("<!--MOON_TOC-->", tocHtml);
+  }
+
+  // Resolve forward \ref{} / \eqref{} references
+  html = html.replace(/<span data-latex-ref="([^"]+)" data-eq="(0|1)"><\/span>/g, (_, key: string, isEq: string) => {
+    const resolved = ctx.labels.get(key) || "??";
+    return isEq === "1"
+      ? `<span class="latex-ref">(${escapeHtml(resolved)})</span>`
+      : `<span class="latex-ref">${escapeHtml(resolved)}</span>`;
+  });
+
+  // Split compiled output into discrete pages on \newpage / \clearpage / \pagebreak
+  const rawPageChunks = html.split("<!--MOON_PAGE_BREAK-->");
+  const pages: LatexCompiledPage[] = rawPageChunks.map((chunk, idx) => ({
+    pageNumber: ctx.pageNumbers[idx] ?? idx + 1,
+    html: chunk.trim(),
+  }));
+  const joinedHtml = pages.map((p) => p.html).join("\n");
+
+  const plainWords = body
+    .replace(/\\(setcounter|addtocounter|stepcounter|refstepcounter|newcounter)\{[^}]*\}(?:\{[^}]*\})?/g, " ")
+    .replace(/\\[a-zA-Z]+\*?/g, " ")
+    .replace(/[{}$\\[\]]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+
+  const compileMs = Math.max(
+    1,
+    Math.round(((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0) * 10) / 10
+  );
+
+  return {
+    html: joinedHtml,
+    pages,
+    title: title || "Untitled LaTeX Document",
+    author,
+    date,
+    outline: ctx.outline,
+    diagnostics,
+    wordCount: plainWords,
+    equationCount: ctx.totalEquations,
+    sectionCount: ctx.outline.length,
+    compileMs,
+  };
+}
+
+function renderBlocks(
+  src: string,
+  ctx: CompileContext,
+  findSectionLine: (rawTitle: string) => number
+): string {
+  const out: string[] = [];
+  let pos = 0;
+  let paragraphBuf = "";
+
+  const flushParagraph = () => {
+    const trimmed = paragraphBuf.trim();
+    paragraphBuf = "";
+    if (!trimmed) return;
+    out.push(`<p>${renderInline(trimmed, ctx)}</p>`);
+  };
+
+  while (pos < src.length) {
+    // Blank line ends paragraph
+    if (src[pos] === "\n") {
+      let nlCount = 0;
+      let j = pos;
+      while (j < src.length && (src[j] === "\n" || src[j] === " " || src[j] === "\t")) {
+        if (src[j] === "\n") nlCount++;
+        j++;
+      }
+      if (nlCount >= 2) {
+        flushParagraph();
+        pos = j;
+        continue;
+      }
+      paragraphBuf += " ";
+      pos++;
+      continue;
+    }
+
+    // Display math $$...$$
+    if (src[pos] === "$" && src[pos + 1] === "$") {
+      const end = src.indexOf("$$", pos + 2);
+      if (end > pos) {
+        flushParagraph();
+        const tex = src.slice(pos + 2, end);
+        ctx.totalEquations++;
+        out.push(`<div class="latex-math-display">${renderLatexMathToMathML(tex, true)}</div>`);
+        pos = end + 2;
+        continue;
+      }
+    }
+
+    // Display math \[ ... \]
+    if (src[pos] === "\\" && src[pos + 1] === "[") {
+      const end = src.indexOf("\\]", pos + 2);
+      if (end > pos) {
+        flushParagraph();
+        const tex = src.slice(pos + 2, end);
+        ctx.totalEquations++;
+        out.push(`<div class="latex-math-display">${renderLatexMathToMathML(tex, true)}</div>`);
+        pos = end + 2;
+        continue;
+      }
+    }
+
+    // Block commands
+    if (src[pos] === "\\") {
+      const cmdMatch = /^\\([a-zA-Z]+)(\*?)/.exec(src.slice(pos));
+      if (cmdMatch) {
+        const cmd = cmdMatch[1];
+        const starred = cmdMatch[2] === "*";
+        const afterCmd = pos + cmdMatch[0].length;
+
+        // Counter directives (\setcounter, \addtocounter, \stepcounter, \refstepcounter, \newcounter)
+        const afterCounter = tryConsumeCounterCommand(src, cmd, afterCmd, ctx);
+        if (afterCounter !== null) {
+          pos = afterCounter;
+          continue;
+        }
+
+        // Ignore preamble/meta directives if written in body
+        if (
+          cmd === "documentclass" ||
+          cmd === "usepackage" ||
+          cmd === "title" ||
+          cmd === "author" ||
+          cmd === "date" ||
+          cmd === "pagestyle" ||
+          cmd === "thispagestyle" ||
+          cmd === "bibliographystyle" ||
+          cmd === "geometry"
+        ) {
+          let cursor = afterCmd;
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > 0) cursor = cb + 1;
+          }
+          const grp = readBalancedBraces(src, cursor);
+          pos = grp ? grp.nextPos : afterCmd;
+          continue;
+        }
+
+        if (cmd === "setlength") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const g1 = readBalancedBraces(src, cursor);
+          if (g1) {
+            cursor = g1.nextPos;
+            while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            const g2 = readBalancedBraces(src, cursor);
+            pos = g2 ? g2.nextPos : g1.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "maketitle") {
+          flushParagraph();
+          out.push(
+            `<header class="latex-title-block">${
+              ctx.title ? `<h1 class="latex-doc-title">${renderInline(ctx.title, ctx)}</h1>` : ""
+            }${ctx.author ? `<div class="latex-doc-author">${renderInline(ctx.author, ctx)}</div>` : ""}${
+              ctx.date ? `<div class="latex-doc-date">${renderInline(ctx.date, ctx)}</div>` : ""
+            }</header>`
+          );
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "tableofcontents") {
+          flushParagraph();
+          out.push("<!--MOON_TOC-->");
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "newpage" || cmd === "clearpage" || cmd === "cleardoublepage" || cmd === "pagebreak") {
+          flushParagraph();
+          let cursor = afterCmd;
+          if (cmd === "pagebreak" && src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) cursor = cb + 1;
+          }
+          if (ctx.pageFootnotes.length > 0) {
+            out.push(renderFootnotesBlock(ctx.pageFootnotes));
+            ctx.pageFootnotes = [];
+          }
+          out.push("<!--MOON_PAGE_BREAK-->");
+          ctx.pageNum++;
+          ctx.pageNumbers.push(ctx.pageNum);
+          pos = cursor;
+          continue;
+        }
+
+        if (cmd === "hrule" || cmd === "hline") {
+          flushParagraph();
+          out.push(`<hr class="latex-rule"/>`);
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "noindent" || cmd === "centering" || cmd === "bigskip" || cmd === "medskip" || cmd === "smallskip") {
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "vspace" || cmd === "hspace") {
+          const grp = readBalancedBraces(src, afterCmd);
+          if (cmd === "vspace") {
+            flushParagraph();
+            out.push(`<div class="latex-vspace"></div>`);
+          }
+          pos = grp ? grp.nextPos : afterCmd;
+          continue;
+        }
+
+        // Sections
+        if (cmd === "section" || cmd === "subsection" || cmd === "subsubsection" || cmd === "paragraph") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            const rawTitle = grp.value.trim();
+            if (cmd === "paragraph") {
+              out.push(`<p class="latex-para-heading"><strong>${renderInline(rawTitle, ctx)}.</strong></p>`);
+            } else {
+              let num = "";
+              const level: 1 | 2 | 3 = cmd === "section" ? 1 : cmd === "subsection" ? 2 : 3;
+              if (!starred) {
+                if (level === 1) {
+                  ctx.sec1++;
+                  ctx.sec2 = 0;
+                  ctx.sec3 = 0;
+                  num = `${ctx.sec1}`;
+                } else if (level === 2) {
+                  ctx.sec2++;
+                  ctx.sec3 = 0;
+                  num = `${ctx.sec1}.${ctx.sec2}`;
+                } else {
+                  ctx.sec3++;
+                  num = `${ctx.sec1}.${ctx.sec2}.${ctx.sec3}`;
+                }
+              }
+              const id = `sec-${ctx.outline.length + 1}`;
+              ctx.outline.push({
+                id,
+                level,
+                number: num,
+                title: rawTitle.replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1"),
+                line: findSectionLine(rawTitle),
+              });
+              // Capture immediately following \label{...}
+              let nextP = grp.nextPos;
+              const lblMatch = /^\s*\\label\{([^}]+)\}/.exec(src.slice(nextP));
+              if (lblMatch && num) {
+                ctx.labels.set(lblMatch[1].trim(), num);
+                nextP += lblMatch[0].length;
+              }
+              const tag = level === 1 ? "h2" : level === 2 ? "h3" : "h4";
+              out.push(
+                `<${tag} id="${id}" class="latex-h${level}">${
+                  num ? `<span class="latex-sec-num">${escapeHtml(num)}</span>` : ""
+                }${renderInline(rawTitle, ctx)}</${tag}>`
+              );
+              pos = nextP;
+              continue;
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        // Environments \begin{name} ... \end{name}
+        if (cmd === "begin") {
+          const envGrp = readBalancedBraces(src, afterCmd);
+          if (envGrp) {
+            const envName = envGrp.value.trim();
+            const matched = findMatchingEnd(src, envGrp.nextPos, envName);
+            flushParagraph();
+            out.push(renderEnvironment(envName, matched.inner, ctx, findSectionLine));
+            pos = matched.nextPos;
+            continue;
+          }
+        }
+      }
+    }
+
+    paragraphBuf += src[pos++];
+  }
+
+  flushParagraph();
+  return out.join("\n");
+}
+
+function findMatchingEnd(
+  src: string,
+  startPos: number,
+  envName: string
+): { inner: string; nextPos: number } {
+  const beginTag = `\\begin{${envName}}`;
+  const endTag = `\\end{${envName}}`;
+  let depth = 1;
+  let i = startPos;
+  while (i < src.length && depth > 0) {
+    if (src.startsWith(beginTag, i)) {
+      depth++;
+      i += beginTag.length;
+      continue;
+    }
+    if (src.startsWith(endTag, i)) {
+      depth--;
+      if (depth === 0) {
+        return { inner: src.slice(startPos, i), nextPos: i + endTag.length };
+      }
+      i += endTag.length;
+      continue;
+    }
+    i++;
+  }
+  return { inner: src.slice(startPos), nextPos: src.length };
+}
+
+function renderEnvironment(
+  envName: string,
+  inner: string,
+  ctx: CompileContext,
+  findSectionLine: (rawTitle: string) => number
+): string {
+  // Abstract
+  if (envName === "abstract") {
+    return `<section class="latex-abstract"><div class="latex-abstract-title">Abstract</div>${renderBlocks(
+      inner,
+      ctx,
+      findSectionLine
+    )}</section>`;
+  }
+
+  // Equations & Align
+  if (
+    envName === "equation" ||
+    envName === "equation*" ||
+    envName === "align" ||
+    envName === "align*" ||
+    envName === "gather" ||
+    envName === "gather*" ||
+    envName === "multline" ||
+    envName === "multline*"
+  ) {
+    const isStarred = envName.endsWith("*");
+    const isMultiLine = envName.startsWith("align") || envName.startsWith("gather");
+    const rows = isMultiLine ? splitLatexRows(inner).filter((r) => r.trim().length > 0) : [inner.trim()];
+
+    const renderedRows = rows
+      .map((row) => {
+        const noNum = isStarred || /\\(nonumber|notag)\b/.test(row);
+        const tagM = /\\tag\{([^}]+)\}/.exec(row);
+        const lblM = /\\label\{([^}]+)\}/.exec(row);
+        let eqNumStr = "";
+        if (tagM) {
+          eqNumStr = tagM[1].trim();
+          ctx.totalEquations++;
+        } else if (!noNum) {
+          ctx.eqNum++;
+          ctx.totalEquations++;
+          eqNumStr = String(ctx.eqNum);
+        } else {
+          ctx.totalEquations++;
+        }
+        if (lblM && eqNumStr) {
+          ctx.labels.set(lblM[1].trim(), eqNumStr);
+        }
+
+        const cleanedRow = row
+          .replace(/\\label\{[^}]+\}/g, "")
+          .replace(/\\tag\{[^}]+\}/g, "")
+          .replace(/\\(nonumber|notag)\b/g, "")
+          .replace(/&/g, " ")
+          .trim();
+
+        const mathHtml = renderLatexMathToMathML(cleanedRow, true);
+        return `<div class="latex-eq-row"><div class="latex-eq-formula">${mathHtml}</div>${
+          eqNumStr ? `<div class="latex-eq-num">(${escapeHtml(eqNumStr)})</div>` : ""
+        }</div>`;
+      })
+      .join("");
+
+    return `<div class="latex-eq-block">${renderedRows}</div>`;
+  }
+
+  // Lists: itemize, enumerate, description
+  if (envName === "itemize" || envName === "enumerate" || envName === "description") {
+    const items = splitListItems(inner);
+    const tag = envName === "enumerate" ? "ol" : "ul";
+    const cls = envName === "description" ? "latex-desc-list" : `latex-${envName}`;
+    const liHtml = items
+      .map((it) => {
+        const labelHtml = it.optLabel
+          ? `<strong class="latex-item-label">${renderInline(it.optLabel, ctx)}</strong> `
+          : "";
+        return `<li>${labelHtml}${renderInline(it.body.trim(), ctx)}</li>`;
+      })
+      .join("");
+    return `<${tag} class="${cls}">${liHtml}</${tag}>`;
+  }
+
+  // Tabular
+  if (envName === "tabular" || envName === "tabular*") {
+    let body = inner.trim();
+    // Consume optional width or column spec {l|c|r}
+    let colAligns: Array<"left" | "center" | "right"> = [];
+    if (body.startsWith("{")) {
+      const spec = readBalancedBraces(body, 0);
+      if (spec) {
+        body = body.slice(spec.nextPos);
+        for (const ch of spec.value) {
+          if (ch === "l") colAligns.push("left");
+          else if (ch === "c") colAligns.push("center");
+          else if (ch === "r") colAligns.push("right");
+          else if (ch === "p") colAligns.push("left");
+        }
+      }
+    }
+    const rawRows = splitLatexRows(body);
+    const trHtml: string[] = [];
+    rawRows.forEach((rawRow, rIdx) => {
+      const hasTopRule = /\\(hline|toprule|midrule)\b/.test(rawRow);
+      const cleaned = rawRow
+        .replace(/\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\})/g, "")
+        .trim();
+      if (!cleaned) return;
+      const cells = splitLatexCols(cleaned);
+      const isHeader = rIdx === 0 && rawRows.length > 1;
+      const cellTag = isHeader ? "th" : "td";
+      const tds = cells
+        .map((c, cIdx) => {
+          let cellText = c.trim();
+          let colspan = 1;
+          let align = colAligns[cIdx] || "left";
+          const mc = /^\\multicolumn\{(\d+)\}\{([^}]*)\}\{([\s\S]*)\}$/.exec(cellText);
+          if (mc) {
+            colspan = Math.max(1, parseInt(mc[1], 10));
+            if (mc[2].includes("c")) align = "center";
+            else if (mc[2].includes("r")) align = "right";
+            cellText = mc[3];
+          }
+          return `<${cellTag}${colspan > 1 ? ` colspan="${colspan}"` : ""} style="text-align:${align}">${renderInline(
+            cellText,
+            ctx
+          )}</${cellTag}>`;
+        })
+        .join("");
+      trHtml.push(`<tr class="${hasTopRule ? "latex-tr-rule" : ""}">${tds}</tr>`);
+    });
+    return `<div class="latex-table-wrap"><table class="latex-table">${trHtml.join("")}</table></div>`;
+  }
+
+  // Float wrappers: table & figure
+  if (envName === "table" || envName === "figure") {
+    let body = inner.trim();
+    if (body.startsWith("[")) {
+      const cb = body.indexOf("]");
+      if (cb > 0) body = body.slice(cb + 1);
+    }
+    let captionHtml = "";
+    const capIdx = body.indexOf("\\caption{");
+    if (capIdx >= 0) {
+      const grp = readBalancedBraces(body, capIdx + "\\caption".length);
+      if (grp) {
+        const num = envName === "figure" ? ++ctx.figCount : ++ctx.tblCount;
+        const prefix = envName === "figure" ? `Figure ${num}` : `Table ${num}`;
+        captionHtml = `<figcaption class="latex-caption"><strong>${prefix}:</strong> ${renderInline(
+          grp.value,
+          ctx
+        )}</figcaption>`;
+        const lblM = /\\label\{([^}]+)\}/.exec(body);
+        if (lblM) ctx.labels.set(lblM[1].trim(), String(num));
+        body = body.slice(0, capIdx) + body.slice(grp.nextPos);
+      }
+    }
+    body = body.replace(/\\label\{[^}]+\}/g, "");
+    // Render \includegraphics as a clean academic figure frame
+    body = body.replace(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g, (_, fname: string) => {
+      return `<div class="latex-fig-placeholder">Figure asset: <code>${escapeHtml(fname)}</code></div>`;
+    });
+    return `<figure class="latex-float latex-float-${envName}">${renderBlocks(
+      body,
+      ctx,
+      findSectionLine
+    )}${captionHtml}</figure>`;
+  }
+
+  // Theorem-like environments
+  const thmTitles: Record<string, string> = {
+    theorem: "Theorem",
+    lemma: "Lemma",
+    proposition: "Proposition",
+    corollary: "Corollary",
+    definition: "Definition",
+    example: "Example",
+    remark: "Remark",
+    callout: "Note",
+  };
+  if (thmTitles[envName]) {
+    let body = inner.trim();
+    let optName = "";
+    if (body.startsWith("[")) {
+      const cb = body.indexOf("]");
+      if (cb > 0) {
+        optName = body.slice(1, cb).trim();
+        body = body.slice(cb + 1);
+      }
+    }
+    ctx.thmCount++;
+    const lblM = /\\label\{([^}]+)\}/.exec(body);
+    if (lblM) {
+      ctx.labels.set(lblM[1].trim(), String(ctx.thmCount));
+      body = body.replace(lblM[0], "");
+    }
+    const italicBody = envName === "theorem" || envName === "lemma" || envName === "proposition" || envName === "corollary";
+    return `<div class="latex-theorem ${italicBody ? "latex-theorem-italic" : ""}"><div class="latex-theorem-head">${
+      thmTitles[envName]
+    } ${ctx.thmCount}${optName ? ` (${escapeHtml(optName)})` : ""}.</div><div class="latex-theorem-body">${renderBlocks(
+      body,
+      ctx,
+      findSectionLine
+    )}</div></div>`;
+  }
+
+  if (envName === "proof") {
+    let body = inner.trim();
+    let head = "Proof";
+    if (body.startsWith("[")) {
+      const cb = body.indexOf("]");
+      if (cb > 0) {
+        head = body.slice(1, cb).trim();
+        body = body.slice(cb + 1);
+      }
+    }
+    return `<div class="latex-proof"><span class="latex-proof-head">${escapeHtml(
+      head
+    )}.</span> ${renderBlocks(body, ctx, findSectionLine)}<span class="latex-qed" title="Q.E.D.">□</span></div>`;
+  }
+
+  if (envName === "quote" || envName === "quotation") {
+    return `<blockquote class="latex-quote">${renderBlocks(inner, ctx, findSectionLine)}</blockquote>`;
+  }
+
+  if (envName === "center") {
+    return `<div class="latex-center">${renderBlocks(inner, ctx, findSectionLine)}</div>`;
+  }
+  if (envName === "flushright") {
+    return `<div class="latex-right">${renderBlocks(inner, ctx, findSectionLine)}</div>`;
+  }
+  if (envName === "flushleft") {
+    return `<div class="latex-left">${renderBlocks(inner, ctx, findSectionLine)}</div>`;
+  }
+
+  if (envName === "verbatim" || envName === "lstlisting" || envName === "minted") {
+    let code = inner;
+    if (code.startsWith("[")) {
+      const cb = code.indexOf("]");
+      if (cb > 0) code = code.slice(cb + 1);
+    }
+    return `<pre class="latex-code"><code>${escapeHtml(code.replace(/^\n/, ""))}</code></pre>`;
+  }
+
+  if (envName === "thebibliography") {
+    let body = inner.trim();
+    if (body.startsWith("{")) {
+      const grp = readBalancedBraces(body, 0);
+      if (grp) body = body.slice(grp.nextPos);
+    }
+    const entries: Array<{ key: string; text: string }> = [];
+    const rx = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
+    const matches: Array<{ key: string; start: number; end: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(body)) !== null) {
+      matches.push({ key: m[1].trim(), start: m.index, end: m.index + m[0].length });
+    }
+    matches.forEach((mt, i) => {
+      const nextStart = matches[i + 1]?.start ?? body.length;
+      entries.push({ key: mt.key, text: body.slice(mt.end, nextStart).trim() });
+    });
+    const rowsHtml = entries
+      .map((e, i) => {
+        const num = ctx.bibKeys.get(e.key) ?? i + 1;
+        return `<div class="latex-bib-item"><span class="latex-bib-num">[${num}]</span><span>${renderInline(
+          e.text,
+          ctx
+        )}</span></div>`;
+      })
+      .join("");
+    return `<section class="latex-bib"><h2 class="latex-h1">References</h2>${rowsHtml}</section>`;
+  }
+
+  return `<div class="latex-env">${renderBlocks(inner, ctx, findSectionLine)}</div>`;
+}
+
+function splitListItems(body: string): Array<{ optLabel?: string; body: string }> {
+  const items: Array<{ optLabel?: string; body: string }> = [];
+  let depth = 0;
+  let curStart = -1;
+  let curOpt: string | undefined;
+
+  for (let i = 0; i < body.length; i++) {
+    if (body.startsWith("\\begin{", i)) {
+      depth++;
+      i += 6;
+      continue;
+    }
+    if (body.startsWith("\\end{", i)) {
+      depth = Math.max(0, depth - 1);
+      i += 4;
+      continue;
+    }
+    if (depth === 0 && body.startsWith("\\item", i) && !/[a-zA-Z]/.test(body[i + 5] || "")) {
+      if (curStart >= 0) {
+        items.push({ optLabel: curOpt, body: body.slice(curStart, i) });
+      }
+      let next = i + 5;
+      while (next < body.length && /\s/.test(body[next])) next++;
+      curOpt = undefined;
+      if (body[next] === "[") {
+        const cb = body.indexOf("]", next);
+        if (cb > next) {
+          curOpt = body.slice(next + 1, cb);
+          next = cb + 1;
+        }
+      }
+      curStart = next;
+      i = next - 1;
+    }
+  }
+  if (curStart >= 0) {
+    items.push({ optLabel: curOpt, body: body.slice(curStart) });
+  }
+  return items;
+}
+
+function renderInline(src: string, ctx: CompileContext): string {
+  let out = "";
+  let i = 0;
+
+  while (i < src.length) {
+    // Inline math $...$
+    if (src[i] === "$") {
+      if (src[i + 1] === "$") {
+        const end = src.indexOf("$$", i + 2);
+        if (end > i) {
+          ctx.totalEquations++;
+          out += `<div class="latex-math-display">${renderLatexMathToMathML(src.slice(i + 2, end), true)}</div>`;
+          i = end + 2;
+          continue;
+        }
+      } else {
+        let end = i + 1;
+        while (end < src.length) {
+          if (src[end] === "\\" && end + 1 < src.length) {
+            end += 2;
+            continue;
+          }
+          if (src[end] === "$") break;
+          end++;
+        }
+        if (end < src.length && src[end] === "$") {
+          out += `<span class="latex-math-inline">${renderLatexMathToMathML(
+            src.slice(i + 1, end),
+            false
+          )}</span>`;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    // Inline math \( ... \)
+    if (src[i] === "\\" && src[i + 1] === "(") {
+      const end = src.indexOf("\\)", i + 2);
+      if (end > i) {
+        out += `<span class="latex-math-inline">${renderLatexMathToMathML(
+          src.slice(i + 2, end),
+          false
+        )}</span>`;
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Line break \\
+    if (src[i] === "\\" && src[i + 1] === "\\") {
+      out += "<br/>";
+      i += 2;
+      if (src[i] === "[") {
+        const cb = src.indexOf("]", i);
+        if (cb > i) i = cb + 1;
+      }
+      continue;
+    }
+
+    // Commands
+    if (src[i] === "\\") {
+      const nextCh = src[i + 1] || "";
+      if (["%", "$", "&", "#", "_", "{", "}"].includes(nextCh)) {
+        out += escapeHtml(nextCh);
+        i += 2;
+        continue;
+      }
+      if (nextCh === "," || nextCh === " ") {
+        out += "&nbsp;";
+        i += 2;
+        continue;
+      }
+
+      const cm = /^\\([a-zA-Z]+)\*?/.exec(src.slice(i));
+      if (cm) {
+        const cmd = cm[1];
+        const after = i + cm[0].length;
+
+        const afterCounter = tryConsumeCounterCommand(src, cmd, after, ctx);
+        if (afterCounter !== null) {
+          i = afterCounter;
+          continue;
+        }
+
+        if (cmd === "thesection") {
+          out += escapeHtml(String(ctx.sec1));
+          i = after;
+          continue;
+        }
+        if (cmd === "thesubsection") {
+          out += escapeHtml(`${ctx.sec1}.${ctx.sec2}`);
+          i = after;
+          continue;
+        }
+        if (cmd === "thesubsubsection") {
+          out += escapeHtml(`${ctx.sec1}.${ctx.sec2}.${ctx.sec3}`);
+          i = after;
+          continue;
+        }
+        if (cmd === "theequation") {
+          out += escapeHtml(String(ctx.eqNum));
+          i = after;
+          continue;
+        }
+        if (cmd === "thepage") {
+          out += escapeHtml(String(ctx.pageNum));
+          i = after;
+          continue;
+        }
+        if (cmd === "thefigure") {
+          out += escapeHtml(String(ctx.figCount));
+          i = after;
+          continue;
+        }
+        if (cmd === "thetable") {
+          out += escapeHtml(String(ctx.tblCount));
+          i = after;
+          continue;
+        }
+
+        if (cmd === "LaTeX") {
+          out += `<span class="latex-brand">L<sup>A</sup>T<sub>E</sub>X</span>`;
+          i = after;
+          continue;
+        }
+        if (cmd === "TeX") {
+          out += `<span class="latex-brand">T<sub>E</sub>X</span>`;
+          i = after;
+          continue;
+        }
+        if (cmd === "today") {
+          out += escapeHtml(
+            new Date().toLocaleDateString(undefined, {
+              year: "numeric",
+              month: "long",
+              day: "numeric",
+            })
+          );
+          i = after;
+          continue;
+        }
+        if (cmd === "newline") {
+          out += "<br/>";
+          i = after;
+          continue;
+        }
+
+        // Single-argument formatting commands
+        const grp = readBalancedBraces(src, after);
+        if (grp) {
+          const val = grp.value;
+          switch (cmd) {
+            case "textbf":
+            case "bf":
+              out += `<strong>${renderInline(val, ctx)}</strong>`;
+              i = grp.nextPos;
+              continue;
+            case "textit":
+            case "emph":
+            case "it":
+              out += `<em>${renderInline(val, ctx)}</em>`;
+              i = grp.nextPos;
+              continue;
+            case "underline":
+              out += `<u>${renderInline(val, ctx)}</u>`;
+              i = grp.nextPos;
+              continue;
+            case "sout":
+              out += `<s>${renderInline(val, ctx)}</s>`;
+              i = grp.nextPos;
+              continue;
+            case "texttt":
+              out += `<code class="latex-inline-code">${escapeHtml(val)}</code>`;
+              i = grp.nextPos;
+              continue;
+            case "textsc":
+              out += `<span style="font-variant:small-caps">${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "textsf":
+              out += `<span style="font-family:Inter,sans-serif">${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "textrm":
+              out += `<span>${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "textsuperscript":
+              out += `<sup>${renderInline(val, ctx)}</sup>`;
+              i = grp.nextPos;
+              continue;
+            case "textsubscript":
+              out += `<sub>${renderInline(val, ctx)}</sub>`;
+              i = grp.nextPos;
+              continue;
+            case "url":
+              if (isSafeHref(val)) {
+                out += `<a href="${escapeHtml(val)}" target="_blank" rel="noopener noreferrer" class="latex-link">${escapeHtml(val)}</a>`;
+              } else {
+                out += `<code class="latex-inline-code">${escapeHtml(val)}</code>`;
+              }
+              i = grp.nextPos;
+              continue;
+            case "href": {
+              const grp2 = readBalancedBraces(src, grp.nextPos);
+              if (grp2) {
+                if (isSafeHref(val)) {
+                  out += `<a href="${escapeHtml(val)}" target="_blank" rel="noopener noreferrer" class="latex-link">${renderInline(
+                    grp2.value,
+                    ctx
+                  )}</a>`;
+                } else {
+                  out += renderInline(grp2.value, ctx);
+                }
+                i = grp2.nextPos;
+                continue;
+              }
+              break;
+            }
+            case "textcolor":
+            case "colorbox": {
+              const grp2 = readBalancedBraces(src, grp.nextPos);
+              if (grp2) {
+                const col = sanitizeCssColor(val) || "#0F766E";
+                const style =
+                  cmd === "textcolor"
+                    ? `color:${col}`
+                    : `background-color:${col};padding:1px 5px;border-radius:3px`;
+                out += `<span style="${style}">${renderInline(grp2.value, ctx)}</span>`;
+                i = grp2.nextPos;
+                continue;
+              }
+              break;
+            }
+            case "footnote": {
+              ctx.footnoteCount++;
+              const num = ctx.footnoteCount;
+              ctx.pageFootnotes.push({ num, html: renderInline(val, ctx) });
+              out += `<sup class="latex-fn-mark">${num}</sup>`;
+              i = grp.nextPos;
+              continue;
+            }
+            case "arabic":
+              out += escapeHtml(String(getCounterValue(ctx, val)));
+              i = grp.nextPos;
+              continue;
+            case "roman":
+              out += escapeHtml(formatRoman(getCounterValue(ctx, val), false));
+              i = grp.nextPos;
+              continue;
+            case "Roman":
+              out += escapeHtml(formatRoman(getCounterValue(ctx, val), true));
+              i = grp.nextPos;
+              continue;
+            case "alph":
+              out += escapeHtml(formatAlph(getCounterValue(ctx, val), false));
+              i = grp.nextPos;
+              continue;
+            case "Alph":
+              out += escapeHtml(formatAlph(getCounterValue(ctx, val), true));
+              i = grp.nextPos;
+              continue;
+            case "cite": {
+              const keys = val.split(",").map((k) => k.trim());
+              const nums = keys.map((k) => String(ctx.bibKeys.get(k) ?? k));
+              out += `<span class="latex-cite">[${escapeHtml(nums.join(", "))}]</span>`;
+              i = grp.nextPos;
+              continue;
+            }
+            case "ref":
+              out += `<span data-latex-ref="${escapeHtml(val.trim())}" data-eq="0"></span>`;
+              i = grp.nextPos;
+              continue;
+            case "eqref":
+              out += `<span data-latex-ref="${escapeHtml(val.trim())}" data-eq="1"></span>`;
+              i = grp.nextPos;
+              continue;
+            case "label":
+              i = grp.nextPos;
+              continue;
+            default:
+              out += renderInline(val, ctx);
+              i = grp.nextPos;
+              continue;
+          }
+        }
+
+        // Known text-mode symbol fallback
+        if (GREEK_AND_SYMBOLS[cmd]) {
+          out += escapeHtml(GREEK_AND_SYMBOLS[cmd].ch);
+          i = after;
+          continue;
+        }
+        i = after;
+        continue;
+      }
+    }
+
+    // Typographic quotes & dashes
+    if (src[i] === "`" && src[i + 1] === "`") {
+      out += "“";
+      i += 2;
+      continue;
+    }
+    if (src[i] === "'" && src[i + 1] === "'") {
+      out += "”";
+      i += 2;
+      continue;
+    }
+    if (src[i] === "-" && src[i + 1] === "-" && src[i + 2] === "-") {
+      out += "—";
+      i += 3;
+      continue;
+    }
+    if (src[i] === "-" && src[i + 1] === "-") {
+      out += "–";
+      i += 2;
+      continue;
+    }
+    if (src[i] === "~") {
+      out += "&nbsp;";
+      i++;
+      continue;
+    }
+    if (src[i] === "{" || src[i] === "}") {
+      i++;
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return out;
+}
+
+/* ==================== STARTER TEMPLATES ==================== */
+
+export const LATEX_TEMPLATES: LatexStarterTemplate[] = [
+  {
+    id: "latex-paper",
+    name: "Academic Research Paper",
+    category: "Research",
+    description: "Structured scientific paper with abstract, numbered equations, theorems, comparison table, and bibliography.",
+    paperSize: "a4",
+    theme: "classic",
+    source: `\\documentclass[11pt]{article}
+\\usepackage{amsmath, amssymb, amsthm}
+
+\\title{Adaptive Spectral Methods for High-Dimensional Inference}
+\\author{Dr. Elena Vance \\and Marcus Lindqvist}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+
+\\begin{abstract}
+We present a fast variational formulation for estimating low-rank spectral structures from noisy observations. Our estimator achieves minimax-optimal convergence rates while reducing per-iteration complexity from $\\mathcal{O}(n^3)$ to $\\mathcal{O}(n k^2)$.
+\\end{abstract}
+
+\\section{Introduction}
+Modern scientific computing routinely encounters large observation matrices $Y \\in \\mathbb{R}^{n \\times p}$ corrupted by isotropic noise. Building on prior spectral regularization frameworks \\cite{spectral2024}, we formulate a convex surrogate objective with closed-form updates.\\footnote{All derivations follow directly from standard variational bounds.}
+
+\\section{Mathematical Formulation}
+Let $\\Omega \\subseteq \\{1, \\dots, n\\} \\times \\{1, \\dots, p\\}$ denote observed indices. We minimize the regularized objective:
+\\begin{equation}
+\\mathcal{L}(X) = \\frac{1}{2} \\sum_{(i,j) \\in \\Omega} \\left( X_{ij} - Y_{ij} \\right)^2 + \\lambda \\sum_{k=1}^{r} \\sigma_k(X)
+\\label{eq:objective}
+\\end{equation}
+where $\\sigma_k(X)$ denotes the $k$-th singular value and $\\lambda > 0$ controls spectral sparsity.
+
+\\begin{theorem}[Convergence Guarantee]
+Under mild incoherence assumptions with step size $\\eta \\leq \\frac{1}{L}$, the iterates $X^{(t)}$ satisfy:
+\\[
+\\left\\| X^{(t)} - X^{\\star} \\right\\|_F^2 \\leq \\left( 1 - \\frac{\\mu}{L} \\right)^t \\left\\| X^{(0)} - X^{\\star} \\right\\|_F^2 + \\frac{2 \\sigma^2 r}{n}.
+\\]
+\\end{theorem}
+
+\\begin{proof}
+Applying strong convexity of the smooth term in \\eqref{eq:objective} together with the proximal inequality yields a geometric contraction at every iteration.
+\\end{proof}
+
+\\section{Empirical Benchmarks}
+\\begin{table}[h]
+\\centering
+\\begin{tabular}{l|c|c|r}
+\\hline
+Method & Complexity & Relative Error & Runtime (ms) \\\\
+\\hline
+Exact SVD & $\\mathcal{O}(n^3)$ & $1.42 \\times 10^{-3}$ & 418 \\\\
+Randomized PCA & $\\mathcal{O}(n^2 k)$ & $2.15 \\times 10^{-3}$ & 64 \\\\
+\\textbf{Adaptive Spectral} & $\\mathcal{O}(n k^2)$ & $\\mathbf{1.38 \\times 10^{-3}}$ & \\textbf{19} \\\\
+\\hline
+\\end{tabular}
+\\caption{Reconstruction accuracy and runtime across $n = 2048$ synthetic trials.}
+\\end{table}
+
+\\begin{thebibliography}{9}
+\\bibitem{spectral2024} A. Chen and R. Patel, \\textit{Foundations of Low-Rank Spectral Estimation}, Journal of Computational Mathematics, 2024.
+\\end{thebibliography}
+
+\\end{document}`,
+  },
+  {
+    id: "latex-homework",
+    name: "Math Problem Set",
+    category: "Education",
+    description: "Clean homework and proof sheet featuring integrals, matrices, piecewise cases, and aligned derivations.",
+    paperSize: "letter",
+    theme: "academic-serif",
+    source: `\\documentclass[11pt]{article}
+\\usepackage{amsmath, amssymb}
+
+\\title{Calculus \\& Linear Algebra — Problem Set 4}
+\\author{Student Name}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+
+\\section*{Problem 1: Gaussian Integral Evaluation}
+Evaluate the improper integral $I = \\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx$ by squaring and converting to polar coordinates.
+
+\\begin{align}
+I^2 &= \\left(\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx\\right) \\left(\\int_{-\\infty}^{\\infty} e^{-y^2}\\,dy\\right) \\\\
+    &= \\int_{0}^{2\\pi} \\int_{0}^{\\infty} r e^{-r^2}\\,dr\\,d\\theta \\\\
+    &= 2\\pi \\left[ -\\frac{1}{2} e^{-r^2} \\right]_0^{\\infty} = \\pi.
+\\end{align}
+Since the integrand is strictly positive, it follows that $\\boxed{I = \\sqrt{\\pi}}$.
+
+\\section*{Problem 2: Eigenvalues of a Symmetric Matrix}
+Consider the $2 \\times 2$ real symmetric matrix:
+\\[
+A = \\begin{pmatrix} 5 & 2 \\\\ 2 & 2 \\end{pmatrix}.
+\\]
+Its characteristic polynomial is $\\det(A - \\lambda I) = (5 - \\lambda)(2 - \\lambda) - 4 = \\lambda^2 - 7\\lambda + 6 = (\\lambda - 6)(\\lambda - 1) = 0$.
+Thus the eigenvalues are $\\lambda_1 = 6$ and $\\lambda_2 = 1$.
+
+\\section*{Problem 3: Piecewise Activation Function}
+Define the smooth piecewise response:
+\\[
+f(x) = \\begin{cases}
+x^2 + 1 & \\text{if } x \\geq 0 \\\\
+e^{x} & \\text{if } x < 0
+\\end{cases}
+\\]
+\\begin{itemize}
+  \\item Continuity at $x = 0$: $\\lim_{x \\to 0^+} f(x) = 1 = \\lim_{x \\to 0^-} f(x)$.
+  \\item Right derivative: $f'_+(0) = 0$, whereas left derivative $f'_-(0) = 1$.
+\\end{itemize}
+
+\\end{document}`,
+  },
+  {
+    id: "latex-report",
+    name: "Technical Specification",
+    category: "Engineering",
+    description: "Structured engineering document with table of contents, system equations, code listings, and architecture notes.",
+    paperSize: "a4",
+    theme: "modern",
+    source: `\\documentclass[11pt]{article}
+
+\\title{Distributed Cache Consistency Protocol — Technical Report}
+\\author{Systems Engineering Group}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+\\tableofcontents
+
+\\section{Overview}
+This specification defines the quorum replication bounds and bounded-staleness guarantees for edge cache clusters.
+
+\\section{Quorum Bounds}
+Let $N$ be the replication factor, $W$ the write quorum, and $R$ the read quorum. Linearizable reads are guaranteed whenever:
+\\begin{equation}
+R + W > N \\quad \\text{and} \\quad W > \\frac{N}{2}.
+\\end{equation}
+
+\\subsection{Latency Model}
+Assuming independent node service times $T_i \\sim \\text{Exp}(\\lambda)$, the expected quorum completion time for the $k$-th order statistic is:
+\\[
+\\mathbb{E}[T_{(k)}] = \\frac{1}{\\lambda} \\sum_{j=N-k+1}^{N} \\frac{1}{j}.
+\\]
+
+\\section{Reference Implementation}
+\\begin{verbatim}
+def is_strict_quorum(n: int, r: int, w: int) -> bool:
+    return (r + w > n) and (w > n / 2)
+\\end{verbatim}
+
+\\section{Checklist}
+\\begin{enumerate}
+  \\item Verify heartbeat timeouts remain below $150\\,\\text{ms}$ across availability zones.
+  \\item Enable monotonic epoch fencing tokens on every write lease.
+  \\item Audit failover recovery under $3\\times$ peak read load.
+\\end{enumerate}
+
+\\end{document}`,
+  },
+  {
+    id: "latex-cv",
+    name: "Academic CV",
+    category: "Career",
+    description: "Clean, well-proportioned curriculum vitae tailored for research, academia, and technical roles.",
+    paperSize: "letter",
+    theme: "modern",
+    source: `\\documentclass[11pt]{article}
+
+\\title{Alex Rivera — Curriculum Vitae}
+\\author{alex.rivera@university.edu \\quad $\\cdot$ \\quad Zurich, Switzerland}
+\\date{Updated \\today}
+
+\\begin{document}
+\\maketitle
+
+\\section*{Education}
+\\begin{description}
+  \\item[Ph.D. in Computer Science (2022–2026)] ETH Zurich — Thesis on local-first scientific computing and symbolic compilers.
+  \\item[B.Sc. in Applied Mathematics (2018–2022)] Technical University of Munich — Graduated with distinction.
+\\end{description}
+
+\\section*{Selected Research \\& Experience}
+\\begin{itemize}
+  \\item \\textbf{Research Fellow, Interactive Systems Lab (2023–Present):} Designed real-time document layout engines and WebAssembly scientific runtimes.
+  \\item \\textbf{Software Engineering Intern, Numerical Tools Group (2022):} Built sparse linear algebra kernels achieving $3.2\\times$ throughput gains.
+\\end{itemize}
+
+\\section*{Selected Publications}
+\\begin{enumerate}
+  \\item A. Rivera, M. Weber. \\textit{Deterministic Browser-Side Typesetting for Mathematical Documents}. Proceedings of Document Engineering, 2025.
+  \\item A. Rivera, S. Cho. \\textit{Zero-Latency Sandboxed Notebooks for Education}. Learning at Scale, 2024.
+\\end{enumerate}
+
+\\section*{Technical Skills}
+\\textbf{Languages:} Python, TypeScript, C++, Rust, \\LaTeX \\\\
+\\textbf{Domains:} Numerical Analysis, Compilers, Computer Graphics, Distributed Systems
+
+\\end{document}`,
+  },
+  {
+    id: "latex-blank",
+    name: "Blank LaTeX Document",
+    category: "Minimal",
+    description: "Empty LaTeX document ready for writing and live mathematical typesetting.",
+    paperSize: "letter",
+    theme: "classic",
+    source: "",
+  },
+];
+
+export function createBlankLatexData(): MoonLatexData {
+  return {
+    source: "",
+    paperSize: "letter",
+    fontScale: "normal",
+    theme: "classic",
+    showLineNumbers: true,
+    wordWrap: true,
+  };
+}
+
+export function createLatexFromTemplate(templateId?: string): {
+  data: MoonLatexData;
+  name: string;
+  summary: string;
+} {
+  const tpl = LATEX_TEMPLATES.find((t) => t.id === templateId) || LATEX_TEMPLATES[0];
+  return {
+    name: `${tpl.name}.tex`,
+    summary: `${tpl.category} · LaTeX`,
+    data: {
+      source: tpl.source,
+      templateId: tpl.id,
+      paperSize: tpl.paperSize,
+      fontScale: "normal",
+      theme: tpl.theme,
+      showLineNumbers: true,
+      wordWrap: true,
+    },
+  };
+}

@@ -10,12 +10,14 @@ import {
   LayoutGrid,
   Presentation,
   Settings,
+  Sigma,
   StickyNote,
   Timer,
 } from "lucide-react";
 import type {
   MoonAppId,
   MoonDocData,
+  MoonLatexData,
   MoonPdfData,
   MoonSheetWorkbookData,
   MoonSlideDeckData,
@@ -78,6 +80,8 @@ import { SuiteHubView } from "./components/SuiteHubView";
 import { MoonDocEditor } from "./components/MoonDocEditor";
 import { MoonSlideEditor } from "./components/MoonSlideEditor";
 import { MoonSheetEditor } from "./components/MoonSheetEditor";
+import { MoonLatexEditor } from "./components/MoonLatexEditor";
+import { createBlankLatexData, createLatexFromTemplate } from "./utils/latexEngine";
 import { SettingsView } from "./components/SettingsView";
 import { LegalPagesView } from "./components/LegalPagesView";
 import {
@@ -123,6 +127,7 @@ export function App() {
       doc: initial.find((f) => f.kind === "doc")?.id ?? null,
       slide: initial.find((f) => f.kind === "slide")?.id ?? null,
       sheet: initial.find((f) => f.kind === "sheet")?.id ?? null,
+      latex: initial.find((f) => f.kind === "latex")?.id ?? null,
     };
   });
 
@@ -441,6 +446,19 @@ export function App() {
           summary: tpl ? `1 sheet · ${tpl.name}` : "Blank workbook",
           data: tpl ? createSheetFromStyleTemplate(tpl) : createBlankSheetData(),
         };
+      } else if (kind === "latex") {
+        const created = templateId
+          ? createLatexFromTemplate(templateId)
+          : { name: "Untitled.tex", summary: "LaTeX document", data: createBlankLatexData() };
+        newFile = {
+          id: uid("file"),
+          name: created.name,
+          kind: "latex",
+          createdAt: now,
+          updatedAt: now,
+          summary: created.summary,
+          data: created.data,
+        };
       } else {
         let bytes: Uint8Array;
         let name = `Note ${new Date().toLocaleDateString(undefined, {
@@ -638,6 +656,41 @@ export function App() {
     []
   );
 
+  const handleImportLatexFile = useCallback(
+    async (file: File): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const text = await file.text();
+        const now = Date.now();
+        const cleanName = file.name.toLowerCase().endsWith(".tex")
+          ? file.name
+          : `${file.name.replace(/\.[^.]+$/, "")}.tex`;
+        const words = text.replace(/\\[a-zA-Z]+\*?/g, " ").trim().split(/\s+/).filter(Boolean).length;
+        const newLatex: WorkspaceFile = {
+          id: uid("file"),
+          name: cleanName,
+          kind: "latex",
+          createdAt: now,
+          updatedAt: now,
+          summary: `${words} words · LaTeX`,
+          data: {
+            ...createBlankLatexData(),
+            source: text,
+          } satisfies MoonLatexData,
+        };
+        setFiles((prev) => [newLatex, ...prev]);
+        setActiveFileIdByKind((prev) => ({ ...prev, latex: newLatex.id }));
+        setActiveApp("latex");
+        return { ok: true, message: `Imported ${cleanName}` };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Could not import this LaTeX file.",
+        };
+      }
+    },
+    []
+  );
+
   const handleImportPdfFile = useCallback(
     async (file: File, subjectId?: string | null): Promise<{ ok: boolean; message?: string }> => {
       try {
@@ -823,6 +876,7 @@ export function App() {
   const activeDocFile = useMemo(() => getActiveFile("doc"), [getActiveFile]);
   const activeSlideFile = useMemo(() => getActiveFile("slide"), [getActiveFile]);
   const activeSheetFile = useMemo(() => getActiveFile("sheet"), [getActiveFile]);
+  const activeLatexFile = useMemo(() => getActiveFile("latex"), [getActiveFile]);
 
   const ensureAndNavigate = useCallback(
     (app: MoonAppId) => {
@@ -838,20 +892,32 @@ export function App() {
         void handleCreateFromTemplate("sheet");
         return;
       }
+      if (app === "latex" && !activeLatexFile) {
+        void handleCreateFromTemplate("latex");
+        return;
+      }
       if (app === "pdf" && !activePdfFile) {
         void handleCreateFromTemplate("pdf");
         return;
       }
       setActiveApp(app);
     },
-    [activeDocFile, activeSlideFile, activeSheetFile, activePdfFile, handleCreateFromTemplate]
+    [
+      activeDocFile,
+      activeSlideFile,
+      activeSheetFile,
+      activeLatexFile,
+      activePdfFile,
+      handleCreateFromTemplate,
+    ]
   );
 
   const isInSuiteApp =
     activeApp === "suite" ||
     activeApp === "doc" ||
     activeApp === "slide" ||
-    activeApp === "sheet";
+    activeApp === "sheet" ||
+    activeApp === "latex";
 
   const timerLabel = `${String(Math.floor(timerSeconds / 60)).padStart(2, "0")}:${String(
     timerSeconds % 60
@@ -931,14 +997,18 @@ export function App() {
             </button>
           </nav>
 
-          {/* Subtle Sub-Pills ONLY when inside the extra Docs / Slides / Sheets space */}
-          {(activeApp === "doc" || activeApp === "slide" || activeApp === "sheet") && (
+          {/* Subtle Sub-Pills when inside the Digital Workspace editors */}
+          {(activeApp === "doc" ||
+            activeApp === "slide" ||
+            activeApp === "sheet" ||
+            activeApp === "latex") && (
             <div className="hidden items-center gap-1 border-l border-[#E2E6EE] pl-3 md:flex">
               {(
                 [
                   { id: "doc" as const, label: t("nav.doc"), icon: FileText, activeCls: "bg-[#EFF6FF] text-[#1D4ED8]" },
                   { id: "slide" as const, label: t("nav.slide"), icon: Presentation, activeCls: "bg-[#FFFBEB] text-[#B45309]" },
                   { id: "sheet" as const, label: t("nav.sheet"), icon: FileSpreadsheet, activeCls: "bg-[#ECFDF5] text-[#047857]" },
+                  { id: "latex" as const, label: t("nav.latex"), icon: Sigma, activeCls: "bg-[#F0FDFA] text-[#0F766E]" },
                 ] as const
               ).map((sub) => {
                 const Icon = sub.icon;
@@ -1000,6 +1070,8 @@ export function App() {
                   ? "slide"
                   : activeApp === "sheet"
                   ? "sheet"
+                  : activeApp === "latex"
+                  ? "latex"
                   : "doc"
               )
             }
@@ -1101,6 +1173,7 @@ export function App() {
               onImportDocFile={handleImportDocFile}
               onImportSlideFile={handleImportSlideFile}
               onImportSheetFile={handleImportSheetFile}
+              onImportLatexFile={handleImportLatexFile}
               onOpenManual={(tool) => openManualFor(tool)}
               onDeleteFile={handleDeleteFile}
               onDuplicateFile={handleDuplicateFile}
@@ -1212,6 +1285,22 @@ export function App() {
             </WorkspaceErrorBoundary>
           )}
 
+          {activeApp === "latex" && activeLatexFile && (
+            <WorkspaceErrorBoundary label="MoonLaTeX" onReset={() => setActiveApp("suite")}>
+              <MoonLatexEditor
+                key={activeLatexFile.id}
+                fileName={activeLatexFile.name}
+                data={activeLatexFile.data as MoonLatexData}
+                onRename={(name) => updateFileById(activeLatexFile.id, { name })}
+                onChange={(latexData, summary) =>
+                  updateFileById(activeLatexFile.id, { data: latexData, summary })
+                }
+                onOpenInMoonPdf={handleOpenInMoonPdf}
+                onOpenManual={() => openManualFor("latex")}
+              />
+            </WorkspaceErrorBoundary>
+          )}
+
           {activeApp === "settings" && (
             <SettingsView
               settings={settings}
@@ -1223,7 +1312,13 @@ export function App() {
               onClearAllFiles={() => {
                 void clearAllPdfBinaries();
                 setFiles([]);
-                setActiveFileIdByKind({ pdf: null, doc: null, slide: null, sheet: null });
+                setActiveFileIdByKind({
+                  pdf: null,
+                  doc: null,
+                  slide: null,
+                  sheet: null,
+                  latex: null,
+                });
               }}
               onClearAllNotes={() => setNotes([])}
               onOpenLegal={openLegalPage}
@@ -1252,7 +1347,13 @@ export function App() {
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenManual={() =>
           openManualFor(
-            activeApp === "slide" ? "slide" : activeApp === "sheet" ? "sheet" : "doc"
+            activeApp === "slide"
+              ? "slide"
+              : activeApp === "sheet"
+              ? "sheet"
+              : activeApp === "latex"
+              ? "latex"
+              : "doc"
           )
         }
       />

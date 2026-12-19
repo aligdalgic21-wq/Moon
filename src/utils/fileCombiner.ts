@@ -1,12 +1,18 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import type {
   MoonDocData,
+  MoonLatexData,
   MoonPdfData,
   MoonSheetWorkbookData,
   MoonSlideDeckData,
   WorkspaceFile,
 } from "../types/workspace";
-import { exportAnnotatedPdf, exportMoonDocToPdf, exportMoonSlideToPdf } from "./pdfExport";
+import {
+  exportAnnotatedPdf,
+  exportMoonDocToPdf,
+  exportMoonLatexToPdf,
+  exportMoonSlideToPdf,
+} from "./pdfExport";
 import { loadPdfBinary } from "../services/pdfBlobStore";
 import { base64ToUint8 } from "./samplePdf";
 import { cellKey, evaluateCell, formatCellValue, parseCellRef, type EvalResult } from "./sheetEngine";
@@ -24,6 +30,7 @@ export type CombineItemKind =
   | "moondoc"
   | "moonslide"
   | "moonsheet"
+  | "moonlatex"
   | "moonpdf";
 
 export interface CombineQueueItem {
@@ -87,6 +94,8 @@ export function combineKindLabel(kind: CombineItemKind): string {
       return "MoonSlide";
     case "moonsheet":
       return "MoonSheet";
+    case "moonlatex":
+      return "MoonLaTeX";
     case "moonpdf":
       return "MoonPDF";
   }
@@ -762,6 +771,9 @@ async function convertQueueItemToPdfBytes(
     }
     if (wf.kind === "sheet") {
       return exportMoonSheetToPdf(wf.name, wf.data as MoonSheetWorkbookData, pageSize);
+    }
+    if (wf.kind === "latex") {
+      return exportMoonLatexToPdf(wf.name, wf.data as MoonLatexData);
     }
     if (wf.kind === "pdf") {
       const pdfData = wf.data as MoonPdfData;

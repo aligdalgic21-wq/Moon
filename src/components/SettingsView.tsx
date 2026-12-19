@@ -106,6 +106,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       doc: files.filter((f) => f.kind === "doc").length,
       slide: files.filter((f) => f.kind === "slide").length,
       sheet: files.filter((f) => f.kind === "sheet").length,
+      latex: files.filter((f) => f.kind === "latex").length,
       storageKb: Math.max(1, Math.round(estimateWorkspaceStorageBytes() / 1024)),
     }),
     [files, notes, settings]
@@ -743,12 +744,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {/* Storage Breakdown Grid */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 {[
                   { label: "MoonPDF", value: counts.pdf, cls: "border-[#F3C6C8] bg-[#FDF2F2] text-[#88131A]" },
                   { label: "MoonDoc", value: counts.doc, cls: "border-[#BDD4EE] bg-[#EFF5FC] text-[#12345B]" },
                   { label: "MoonSlide", value: counts.slide, cls: "border-[#F4D5A6] bg-[#FEF7EC] text-[#78350F]" },
                   { label: "MoonSheet", value: counts.sheet, cls: "border-[#B6DFCF] bg-[#EEF8F4] text-[#0D4A36]" },
+                  { label: "MoonLaTeX", value: counts.latex, cls: "border-[#99F6E4] bg-[#F0FDFA] text-[#115E59]" },
                   { label: t("common.notes"), value: notes.length, cls: "border-[#E6DEDE] bg-[#FAF8F8] text-[#1C1917]" },
                 ].map((stat) => (
                   <div

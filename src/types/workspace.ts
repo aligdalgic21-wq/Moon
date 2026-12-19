@@ -1,6 +1,15 @@
-export type MoonAppId = "home" | "suite" | "pdf" | "doc" | "slide" | "sheet" | "settings" | "legal";
+export type MoonAppId =
+  | "home"
+  | "suite"
+  | "pdf"
+  | "doc"
+  | "slide"
+  | "sheet"
+  | "latex"
+  | "settings"
+  | "legal";
 
-export type WorkspaceFileKind = "pdf" | "doc" | "slide" | "sheet";
+export type WorkspaceFileKind = "pdf" | "doc" | "slide" | "sheet" | "latex";
 
 export interface WorkspaceDivider {
   id: string;
@@ -328,6 +337,16 @@ export interface MoonSheetWorkbookData {
   templateId?: string;
   sheetStyle?: SheetWorkbookStyle;
   tabs: MoonSheetTab[];
+}
+
+export interface MoonLatexData {
+  source: string;
+  templateId?: string;
+  paperSize: "letter" | "a4";
+  fontScale: "compact" | "normal" | "large";
+  theme: "classic" | "modern" | "academic-serif";
+  showLineNumbers?: boolean;
+  wordWrap?: boolean;
 }
 
 export interface PdfStrokePoint {

@@ -8,13 +8,14 @@ import {
   Keyboard,
   Presentation,
   Search,
+  Sigma,
   Sparkles,
   X,
 } from "lucide-react";
 import { SHEET_FUNCTIONS, type SheetFunctionCategory } from "../utils/sheetAutocomplete";
 import { useI18n } from "../i18n";
 
-export type ManualToolId = "doc" | "slide" | "sheet";
+export type ManualToolId = "doc" | "slide" | "sheet" | "latex";
 
 interface WorkspaceManualModalProps {
   open: boolean;
@@ -238,7 +239,7 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
           },
           {
             label: "Unified Style Templates",
-            detail: "Pick any text-free style template in the Suite Hub, File tab, Design tab, or Style Inspector to style every slide in your deck consistently.",
+            detail: "Pick any text-free style template in the Digital Workspace, File tab, Design tab, or Style Inspector to style every slide in your deck consistently.",
           },
         ],
       },
@@ -449,9 +450,75 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
       { keys: "Delete / Backspace", action: "Clear contents of selected cell or range" },
     ],
   },
+
+  latex: {
+    id: "latex",
+    name: "MoonLaTeX",
+    tagline: "Live LaTeX Document & MathML Typesetting Studio",
+    overview:
+      "Author academic papers, problem sets, technical specifications, and CVs with live split-pane rendering, native MathML equations, document outlines, syntax diagnostics, and PDF export.",
+    accentHex: "#0F766E",
+    softBg: "#F0FDFA",
+    borderHex: "#99F6E4",
+    pillText: "#115E59",
+    topics: [
+      {
+        id: "latex-editor",
+        title: "1. Split-Pane Live Typesetting",
+        badge: "Code & Preview",
+        summary:
+          "Switch seamlessly between Code, Split, and Preview modes with synchronized outline navigation.",
+        bullets: [
+          {
+            label: "Instant MathML Rendering",
+            detail: "Write inline ($...$, \\(...\\)) or display ($$...$$, \\[...\\], equation, align) math with fractions, roots, integrals, summations, limits, matrices, and piecewise cases.",
+          },
+          {
+            label: "Document Outline & Diagnostics",
+            detail: "Click any section in the left Outline sidebar to jump to its exact line, and open the bottom Compiler Log to inspect unmatched braces or environments.",
+          },
+          {
+            label: "Starter Templates & .tex Import",
+            detail: "Launch from Academic Research Paper, Math Problem Set, Technical Specification, or Academic CV templates, or drag and drop any .tex file onto the workspace.",
+          },
+        ],
+      },
+      {
+        id: "latex-macros",
+        title: "2. Environments, Symbols & Export",
+        badge: "Insert & Export",
+        summary:
+          "Insert common structures and Greek/math symbols in one click, then export cleanly.",
+        bullets: [
+          {
+            label: "Theorems, Counters, Pages & Bibliography",
+            detail: "Supports theorem, lemma, definition, proof (with QED), tabular tables, figures with captions, footnotes, \\setcounter/\\addtocounter/\\stepcounter, multi-page \\newpage sheets, \\label/\\ref/\\eqref, \\cite, and custom \\newcommand macros.",
+          },
+          {
+            label: "VS Code-Style Tab Autocomplete",
+            detail: "Predicts LaTeX commands, environments, math symbols, counters, labels, citations, and repeated document terms as inline ghost text—press Tab to accept, Alt+] to cycle, or Ctrl+Right to accept word by word.",
+          },
+          {
+            label: "Export .tex, HTML & MoonPDF",
+            detail: "Download raw .tex or standalone multi-page .html, export to PDF from the File tab, or hand off directly into MoonPDF for stylus annotations.",
+          },
+        ],
+      },
+    ],
+    shortcuts: [
+      { keys: "Tab", action: "Accept predicted autocomplete / jump to next snippet tab-stop (or indent)" },
+      { keys: "Ctrl / Alt + Right", action: "Accept next word of inline ghost prediction" },
+      { keys: "Alt + ] / [", action: "Cycle through alternative autocomplete predictions" },
+      { keys: "Esc", action: "Dismiss active autocomplete prediction" },
+      { keys: "Ctrl / Cmd + B", action: "Wrap selection in \\textbf{...}" },
+      { keys: "Ctrl / Cmd + I", action: "Wrap selection in \\textit{...}" },
+      { keys: "Ctrl / Cmd + M", action: "Wrap selection in inline math $...$" },
+      { keys: "Ctrl / Cmd + F", action: "Open Find & Replace bar" },
+    ],
+  },
 };
 
-const TOOL_ORDER: ManualToolId[] = ["doc", "slide", "sheet"];
+const TOOL_ORDER: ManualToolId[] = ["doc", "slide", "sheet", "latex"];
 const FN_CATEGORIES: Array<"All" | SheetFunctionCategory> = [
   "All",
   "Math",
@@ -530,7 +597,12 @@ export const WorkspaceManualModal: React.FC<WorkspaceManualModalProps> = ({
   // Show match counts across all 3 tools while searching
   const matchCountsByTool = useMemo(() => {
     if (!q) return null;
-    const counts: Record<ManualToolId, number> = { doc: 0, slide: 0, sheet: 0 };
+    const counts: Record<ManualToolId, number> = {
+      doc: 0,
+      slide: 0,
+      sheet: 0,
+      latex: 0,
+    };
     for (const id of TOOL_ORDER) {
       const m = TOOL_MANUALS[id];
       counts[id] =
@@ -574,6 +646,14 @@ export const WorkspaceManualModal: React.FC<WorkspaceManualModalProps> = ({
         activeCls: "border-[#B45309] bg-[#FFFBEB] text-[#B45309]",
       };
     }
+    if (id === "latex") {
+      return {
+        label: "MoonLaTeX",
+        sub: t("suite.latex"),
+        icon: Sigma,
+        activeCls: "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]",
+      };
+    }
     return {
       label: "MoonSheet",
       sub: t("suite.sheets"),
@@ -602,8 +682,8 @@ export const WorkspaceManualModal: React.FC<WorkspaceManualModalProps> = ({
                 {t("manual.title")}
               </h2>
               <p className="text-[11px] text-[#64748B]">
-                Complete step-by-step guide, formulas, autocomplete tips &amp; shortcuts for MoonDoc,
-                MoonSlide, and MoonSheet
+                Complete guide, formulas, typesetting tips &amp; shortcuts for MoonDoc,
+                MoonSlide, MoonSheet, and MoonLaTeX
               </p>
             </div>
           </div>
