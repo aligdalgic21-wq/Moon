@@ -1,3 +1,8 @@
+import {
+  handleLatexPackageRequest,
+  handleLatexSearchRequest,
+} from "./latexPackages";
+
 interface AssetsFetcher {
   fetch(input: Request | string): Promise<Response>;
 }
@@ -13,9 +18,28 @@ interface RequestWithCf extends Request {
   };
 }
 
+interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export default {
-  async fetch(request: RequestWithCf, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: RequestWithCf,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext,
+  ): Promise<Response> {
     const url = new URL(request.url);
+
+    if (
+      url.pathname === "/api/latex/package" ||
+      url.pathname.startsWith("/api/latex/packages/")
+    ) {
+      return handleLatexPackageRequest(request, ctx);
+    }
+
+    if (url.pathname === "/api/latex/search") {
+      return handleLatexSearchRequest(request, ctx);
+    }
 
     if (url.pathname === "/api/health") {
       if (request.method !== "GET" && request.method !== "HEAD") {

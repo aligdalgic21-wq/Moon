@@ -1,3 +1,9 @@
+import {
+  BUILTIN_LATEX_PACKAGES,
+  getAllCachedLatexPackages,
+  type LoadedLatexPackageMap,
+} from "../services/latexPackageManager";
+
 export type LatexCompletionKind =
   | "command"
   | "environment"
@@ -95,20 +101,39 @@ const STANDARD_COUNTERS: Array<{ name: string; detail: string; priority: number 
 
 const STANDARD_PACKAGES: Array<{ name: string; detail: string; priority: number }> = [
   { name: "amsmath", detail: "AMS math environments", priority: 100 },
-  { name: "amssymb", detail: "AMS math symbols", priority: 96 },
-  { name: "amsfonts", detail: "Blackboard & math fonts", priority: 92 },
-  { name: "amsthm", detail: "Theorem & proof environments", priority: 88 },
-  { name: "geometry", detail: "Page margins & layout", priority: 90 },
-  { name: "graphicx", detail: "Include figures & images", priority: 86 },
-  { name: "hyperref", detail: "Clickable links & refs", priority: 84 },
-  { name: "booktabs", detail: "Publication-quality tables", priority: 82 },
-  { name: "xcolor", detail: "Text & highlight colors", priority: 80 },
-  { name: "mathtools", detail: "Extended amsmath tools", priority: 78 },
-  { name: "enumitem", detail: "Custom list formatting", priority: 76 },
-  { name: "inputenc", detail: "UTF-8 source encoding", priority: 74 },
-  { name: "bm", detail: "Bold math symbols", priority: 72 },
-  { name: "natbib", detail: "Author-year citations", priority: 70 },
-  { name: "listings", detail: "Source code listings", priority: 68 },
+  { name: "amssymb", detail: "AMS math symbols", priority: 98 },
+  { name: "amsfonts", detail: "Blackboard & math fonts", priority: 94 },
+  { name: "amsthm", detail: "Theorem & proof environments", priority: 92 },
+  { name: "geometry", detail: "Page margins & layout", priority: 93 },
+  { name: "graphicx", detail: "Include figures & images", priority: 91 },
+  { name: "hyperref", detail: "Clickable links & refs", priority: 90 },
+  { name: "xcolor", detail: "Text & highlight colors", priority: 89 },
+  { name: "booktabs", detail: "Publication-quality tables", priority: 88 },
+  { name: "mathtools", detail: "Extended amsmath tools", priority: 87 },
+  { name: "physics", detail: "Derivatives, bra-ket & norms", priority: 86 },
+  { name: "siunitx", detail: "SI units, numbers & angles", priority: 85 },
+  { name: "tikz", detail: "Vector diagrams & graphics", priority: 84 },
+  { name: "tcolorbox", detail: "Colored framed callout boxes", priority: 83 },
+  { name: "enumitem", detail: "Custom list formatting", priority: 82 },
+  { name: "cleveref", detail: "Smart \\cref cross-references", priority: 81 },
+  { name: "cancel", detail: "Math cancellation slashes", priority: 80 },
+  { name: "mhchem", detail: "Chemical formulas \\ce{...}", priority: 79 },
+  { name: "soul", detail: "Highlight \\hl & strike \\st", priority: 78 },
+  { name: "setspace", detail: "Single / 1.5 / double spacing", priority: 77 },
+  { name: "fancyhdr", detail: "Custom headers & footers", priority: 76 },
+  { name: "listings", detail: "Source code listings", priority: 75 },
+  { name: "algorithm2e", detail: "Algorithm pseudocode blocks", priority: 74 },
+  { name: "algpseudocode", detail: "Algorithmicx pseudocode", priority: 73 },
+  { name: "multicol", detail: "Multi-column text layout", priority: 72 },
+  { name: "lipsum", detail: "Placeholder paragraphs", priority: 71 },
+  { name: "babel", detail: "Multilingual headings", priority: 70 },
+  { name: "fontawesome5", detail: "Font Awesome vector icons", priority: 69 },
+  { name: "multirow", detail: "Multi-row table cells", priority: 68 },
+  { name: "bm", detail: "Bold math symbols", priority: 67 },
+  { name: "braket", detail: "Dirac bra-ket notation", priority: 66 },
+  { name: "natbib", detail: "Author-year citations", priority: 65 },
+  { name: "inputenc", detail: "UTF-8 source encoding", priority: 64 },
+  { name: "fontenc", detail: "Font encoding (T1)", priority: 63 },
 ];
 
 const DOCUMENT_CLASSES: Array<{ name: string; detail: string; priority: number }> = [
@@ -174,6 +199,17 @@ const ENVIRONMENT_SPECS: EnvSpec[] = [
   { name: "thebibliography", detail: "References section", mode: "text", priority: 72 },
   { name: "gather", detail: "Centered multi-line equations", mode: "text", priority: 75 },
   { name: "gather*", detail: "Unnumbered gathered equations", mode: "text", priority: 74 },
+  { name: "tcolorbox", detail: "Colored callout box (tcolorbox)", mode: "text", priority: 80 },
+  { name: "algorithm", detail: "Algorithm pseudocode block", mode: "text", priority: 79 },
+  { name: "algorithmic", detail: "Pseudocode statements", mode: "text", priority: 76 },
+  { name: "tikzpicture", detail: "TikZ vector diagram", mode: "text", priority: 79 },
+  { name: "tikzcd", detail: "Commutative diagram (tikz-cd)", mode: "text", priority: 74 },
+  { name: "multicols", detail: "Multi-column section (multicol)", mode: "text", priority: 76 },
+  { name: "lstlisting", detail: "Syntax code listing (listings)", mode: "text", priority: 77 },
+  { name: "minted", detail: "Highlighted code block (minted)", mode: "text", priority: 74 },
+  { name: "framed", detail: "Framed text block (framed)", mode: "text", priority: 70 },
+  { name: "comment", detail: "Hidden comment block (comment)", mode: "text", priority: 68 },
+  { name: "tabularx", detail: "Auto-width table (tabularx)", mode: "text", priority: 74 },
   { name: "document", detail: "Main document body", mode: "preamble", priority: 100 },
   // Math-only inner environments
   { name: "pmatrix", detail: "Parenthesized matrix ( )", mode: "math", priority: 96 },
@@ -598,6 +634,18 @@ function buildEnvironmentBodySnippet(envName: string, indent: string): {
   if (envName === "thebibliography") {
     return compileSnippetTemplate(`{9}\n${innerIndent}\\bibitem{$1} $2\n${indent}\\end{thebibliography}$0`);
   }
+  if (envName === "tcolorbox") {
+    return compileSnippetTemplate(`[title=$1]\n${innerIndent}$2\n${indent}\\end{tcolorbox}$0`);
+  }
+  if (envName === "multicols") {
+    return compileSnippetTemplate(`{2}\n${innerIndent}$1\n${indent}\\end{multicols}$0`);
+  }
+  if (envName === "tikzpicture") {
+    return compileSnippetTemplate(`\n${innerIndent}\\draw[->] (0,0) -- (3,0) node {$1};\n${indent}\\end{tikzpicture}$0`);
+  }
+  if (envName === "algorithm") {
+    return compileSnippetTemplate(`\n${innerIndent}\\caption{$1}\n${innerIndent}\\KwIn{$2}\n${innerIndent}\\KwOut{$3}\n${innerIndent}\\Return{$4}\n${indent}\\end{algorithm}$0`);
+  }
   return compileSnippetTemplate(`\n${innerIndent}$1\n${indent}\\end{${envName}}$0`);
 }
 
@@ -880,7 +928,8 @@ function analyzeCursor(source: string, cursorPos: number): CursorAnalysis {
 export function getLatexPredictions(
   source: string,
   cursorPos: number,
-  index: LatexDocumentIndex
+  index: LatexDocumentIndex,
+  loadedPackages?: LoadedLatexPackageMap
 ): LatexPrediction[] {
   const ctx = analyzeCursor(source, cursorPos);
   if (ctx.inComment) return [];
@@ -915,7 +964,27 @@ export function getLatexPredictions(
   if (beginArgM) {
     const prefix = beginArgM[1];
     const lowerPrefix = prefix.toLowerCase();
-    const candidates = ENVIRONMENT_SPECS.filter((spec) => {
+    const dynamicEnvSpecs: EnvSpec[] = [...ENVIRONMENT_SPECS];
+    const knownEnvNames = new Set(ENVIRONMENT_SPECS.map((e) => e.name));
+    if (loadedPackages) {
+      for (const rec of Object.values(loadedPackages)) {
+        const p = rec.payload;
+        if (!p) continue;
+        for (const th of p.theorems) {
+          if (!knownEnvNames.has(th.name)) {
+            knownEnvNames.add(th.name);
+            dynamicEnvSpecs.push({ name: th.name, detail: `${th.title} (${rec.name})`, mode: "text", priority: 82 });
+          }
+        }
+        for (const env of p.environments) {
+          if (!knownEnvNames.has(env.name)) {
+            knownEnvNames.add(env.name);
+            dynamicEnvSpecs.push({ name: env.name, detail: `Package ${rec.name}`, mode: "text", priority: 80 });
+          }
+        }
+      }
+    }
+    const candidates = dynamicEnvSpecs.filter((spec) => {
       if (!prefix) {
         if (ctx.inPreamble) return spec.name === "document";
         if (ctx.inMath) return spec.mode === "math";
@@ -1119,14 +1188,36 @@ export function getLatexPredictions(
     return sortAndDedupe(results);
   }
 
-  // 7. Inside `\usepackage{<prefix>` -> LaTeX packages
-  const pkgArgM = /\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*,\s*)?([a-zA-Z0-9-]*)$/.exec(
+  // 7. Inside `\usepackage{<prefix>` -> LaTeX packages (standard + built-in + locally cached CTAN packages)
+  const pkgArgM = /\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*,\s*)?([a-zA-Z0-9._-]*)$/.exec(
     ctx.currentLineBefore
   );
   if (pkgArgM) {
     const prefix = pkgArgM[1];
     const lowerPrefix = prefix.toLowerCase();
+    const seenPkg = new Set<string>();
+    const allPkgCandidates: Array<{ name: string; detail: string; priority: number }> = [];
+
     for (const pkg of STANDARD_PACKAGES) {
+      seenPkg.add(pkg.name.toLowerCase());
+      allPkgCandidates.push(pkg);
+    }
+    for (const pkg of BUILTIN_LATEX_PACKAGES) {
+      if (seenPkg.has(pkg.name.toLowerCase())) continue;
+      seenPkg.add(pkg.name.toLowerCase());
+      allPkgCandidates.push({ name: pkg.name, detail: pkg.caption, priority: 60 });
+    }
+    for (const cached of getAllCachedLatexPackages()) {
+      if (seenPkg.has(cached.name.toLowerCase())) continue;
+      seenPkg.add(cached.name.toLowerCase());
+      allPkgCandidates.push({
+        name: cached.name,
+        detail: `CTAN cached · ${cached.caption}`,
+        priority: 72,
+      });
+    }
+
+    for (const pkg of allPkgCandidates) {
       if (index.usedPackages.has(pkg.name)) continue;
       if (!pkg.name.toLowerCase().startsWith(lowerPrefix)) continue;
       const remaining = pkg.name.slice(prefix.length);
@@ -1354,6 +1445,66 @@ export function getLatexPredictions(
         tabStops: compiled.tabStops.map((p) => remName.length + p),
         score: 128,
       });
+    }
+
+    // Commands & macros from automatically downloaded CTAN packages
+    if (loadedPackages) {
+      const seenPkgCmd = new Set<string>();
+      for (const rec of Object.values(loadedPackages)) {
+        const p = rec.payload;
+        if (!p || rec.status === "not-found") continue;
+        for (const mac of p.macros) {
+          if (seenPkgCmd.has(mac.name) || !mac.name.toLowerCase().startsWith(lowerTyped)) continue;
+          if (mac.name === typed && mac.argCount === 0) continue;
+          seenPkgCmd.add(mac.name);
+          const remName = mac.name.slice(typed.length);
+          const argTpl =
+            mac.argCount === 0
+              ? "$0"
+              : Array.from({ length: mac.argCount }, (_, i) => `{$${i + 1}}`).join("") + "$0";
+          const compiled = compileSnippetTemplate(argTpl);
+          results.push({
+            id: `pkg-mac-${rec.name}-${mac.name}`,
+            label: `\\${mac.name}${mac.argCount ? "{…}".repeat(mac.argCount) : ""}`,
+            detail: `Package ${rec.name}`,
+            kind: "package",
+            ghostText: `${remName}${compiled.text}`,
+            cursorOffset: remName.length + compiled.cursorOffset,
+            tabStops: compiled.tabStops.map((pos) => remName.length + pos),
+            score: 112,
+          });
+        }
+        for (const op of p.mathOperators) {
+          if (seenPkgCmd.has(op.name) || !op.name.toLowerCase().startsWith(lowerTyped)) continue;
+          if (op.name === typed) continue;
+          seenPkgCmd.add(op.name);
+          const remName = op.name.slice(typed.length);
+          results.push({
+            id: `pkg-op-${rec.name}-${op.name}`,
+            label: `\\${op.name}`,
+            detail: `${op.text} (${rec.name})`,
+            kind: "math",
+            ghostText: remName,
+            cursorOffset: remName.length,
+            score: ctx.inMath ? 116 : 80,
+          });
+        }
+        for (const cmdName of p.commands) {
+          if (seenPkgCmd.has(cmdName) || !cmdName.toLowerCase().startsWith(lowerTyped)) continue;
+          if (cmdName === typed) continue;
+          seenPkgCmd.add(cmdName);
+          const remName = cmdName.slice(typed.length);
+          results.push({
+            id: `pkg-cmd-${rec.name}-${cmdName}`,
+            label: `\\${cmdName}`,
+            detail: `CTAN · ${rec.name}`,
+            kind: "package",
+            ghostText: remName,
+            cursorOffset: remName.length,
+            score: 96,
+          });
+        }
+      }
     }
 
     // Built-in command catalog

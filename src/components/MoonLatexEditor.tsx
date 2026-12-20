@@ -3,18 +3,27 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Columns2,
   Download,
+  ExternalLink,
   Eye,
   FileCheck2,
   FileCode2,
   FilePlus2,
   FileText,
   ListTree,
+  Loader2,
+  Package,
+  Plus,
+  RefreshCw,
   Replace,
+  Search,
   Sigma,
   Sparkles,
+  Trash2,
   Upload,
   WrapText,
   X,
@@ -33,6 +42,19 @@ import {
   type LatexCompletionKind,
   type LatexPrediction,
 } from "../utils/latexAutocomplete";
+import {
+  clearAllCachedLatexPackages,
+  downloadLatexPackage,
+  extractRequestedPackages,
+  getAllCachedLatexPackages,
+  getCachedLatexPackage,
+  hydratePackageCache,
+  searchCtanCatalog,
+  searchLocalPackageCatalog,
+  syncRequestedLatexPackages,
+  type CtanSearchHit,
+  type LoadedLatexPackageMap,
+} from "../services/latexPackageManager";
 import { exportMoonLatexToPdf, triggerFileDownload } from "../utils/pdfExport";
 import { useI18n } from "../i18n";
 
@@ -149,7 +171,16 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const [ribbonTab, setRibbonTab] = useState<LatexRibbonTab>("insert");
   const [viewMode, setViewMode] = useState<LatexViewMode>("split");
   const [outlineOpen, setOutlineOpen] = useState(true);
+  const [packagesOpen, setPackagesOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  const [loadedPackages, setLoadedPackages] = useState<LoadedLatexPackageMap>({});
+  const [pkgCacheVersion, setPkgCacheVersion] = useState(0);
+  const [pkgSearchQuery, setPkgSearchQuery] = useState("");
+  const [pkgSearchHits, setPkgSearchHits] = useState<CtanSearchHit[]>(() =>
+    searchLocalPackageCatalog("")
+  );
+  const [pkgSearching, setPkgSearching] = useState(false);
+  const [expandedStyPkg, setExpandedStyPkg] = useState<string | null>(null);
   const [zoom, setZoom] = useState(100);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -181,7 +212,99 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const tabStopsRef = useRef<number[]>([]);
 
   const sourceText = data.source || "";
-  const compiled = useMemo(() => compileLatexDocument(sourceText), [sourceText]);
+  const requestedPackages = useMemo(
+    () => extractRequestedPackages(sourceText),
+    [sourceText]
+  );
+  const requestedPkgSignature = useMemo(
+    () =>
+      requestedPackages
+        .map((p) => `${p.name.toLowerCase()}[${p.options.join(",")}]@${p.line}`)
+        .join("|"),
+    [requestedPackages]
+  );
+
+  // Hydrate offline IndexedDB CTAN package cache once on mount
+  useEffect(() => {
+    let active = true;
+    void hydratePackageCache().then(() => {
+      if (active) setPkgCacheVersion((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatically download any \usepackage / \RequirePackage from CTAN (just like Overleaf)
+  useEffect(() => {
+    if (requestedPackages.length === 0) {
+      setLoadedPackages({});
+      return;
+    }
+
+    const allAlreadyCached = requestedPackages.every((p) => {
+      const c = getCachedLatexPackage(p.name);
+      return Boolean(c && c.sourceOrigin !== "builtin");
+    });
+
+    const controller = new AbortController();
+    const delayMs = allAlreadyCached ? 0 : 420;
+    const timer = window.setTimeout(() => {
+      void syncRequestedLatexPackages(
+        requestedPackages,
+        (nextMap) => {
+          if (!controller.signal.aborted) {
+            setLoadedPackages(nextMap);
+          }
+        },
+        controller.signal
+      ).then(() => {
+        if (!controller.signal.aborted) {
+          setPkgCacheVersion((v) => v + 1);
+        }
+      });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedPkgSignature]);
+
+  // Live CTAN search when browsing inside the Packages drawer
+  useEffect(() => {
+    if (!packagesOpen) return;
+    setPkgSearchHits(searchLocalPackageCatalog(pkgSearchQuery));
+    const trimmed = pkgSearchQuery.trim();
+    if (trimmed.length < 2) {
+      setPkgSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPkgSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchCtanCatalog(trimmed, controller.signal)
+        .then((hits) => {
+          if (!controller.signal.aborted) {
+            setPkgSearchHits(hits);
+            setPkgSearching(false);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setPkgSearching(false);
+        });
+    }, 260);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [packagesOpen, pkgSearchQuery, pkgCacheVersion]);
+
+  const compiled = useMemo(
+    () => compileLatexDocument(sourceText, loadedPackages),
+    [sourceText, loadedPackages]
+  );
   const lineCount = useMemo(() => sourceText.split(/\r?\n/).length, [sourceText]);
   const docIndex = useMemo(() => buildLatexDocumentIndex(sourceText), [sourceText]);
 
@@ -191,8 +314,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     if (caret.start < 0 || caret.start > sourceText.length) return [];
     const key = `${sourceText.length}:${caret.start}`;
     if (dismissedKey === key) return [];
-    return getLatexPredictions(sourceText, caret.start, docIndex);
-  }, [autocompleteEnabled, caret.start, caret.end, sourceText, dismissedKey, docIndex]);
+    return getLatexPredictions(sourceText, caret.start, docIndex, loadedPackages);
+  }, [autocompleteEnabled, caret.start, caret.end, sourceText, dismissedKey, docIndex, loadedPackages]);
 
   const safePredIndex =
     predictions.length > 0 ? Math.min(activePredIndex, predictions.length - 1) : 0;
@@ -646,7 +769,20 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 <title>${compiled.title.replace(/</g, "&lt;")}</title>
 <style>
 body{background:#e8eef0;margin:0;padding:32px 16px;font-family:"Source Serif 4",Georgia,serif;color:#111827;line-height:1.65;}
-.latex-page{max-width:740px;min-height:940px;margin:0 auto 28px;padding:56px;background:#ffffff;border:1px solid #d4dde0;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.08);box-sizing:border-box;}
+.latex-page{max-width:${paperWidthPx}px;min-height:${paperHeightPx}px;margin:0 auto 28px;padding:${compiled.pageLayout.paddingCss || "56px"};background:#ffffff;border:1px solid #d4dde0;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.08);box-sizing:border-box;line-height:${compiled.pageLayout.lineHeight || 1.65};}
+.latex-tcolorbox{margin:1rem 0;border:1.5px solid #0f766e;border-radius:8px;overflow:hidden;}
+.latex-tcolorbox-head{padding:0.45rem 0.9rem;font-weight:700;color:#fff;}
+.latex-tcolorbox-body{padding:0.75rem 1rem;}
+.latex-algorithm{margin:1.1rem 0;border-top:2px solid #0f172a;border-bottom:2px solid #0f172a;padding:0.5rem 0;}
+.latex-algorithm-head{border-bottom:1px solid #cbd5e1;padding-bottom:0.35rem;margin-bottom:0.45rem;}
+.latex-alg-line{display:flex;gap:0.75rem;padding:0.1rem 0;}
+.latex-alg-ln{width:1.5rem;text-align:right;color:#94a3b8;font-family:monospace;font-size:0.8em;}
+.latex-hl{background:#fef08a;padding:0.04em 0.22em;border-radius:3px;}
+.latex-todo-badge{background:#ffedd5;border:1px solid #fb923c;color:#9a3412;padding:1px 6px;border-radius:4px;font-size:0.82em;font-weight:600;}
+.latex-tikz-wrap{display:flex;justify-content:center;margin:1rem 0;}
+.latex-math-cancel,.latex-text-cancel{background:linear-gradient(to top right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px));padding:0 2px;}
+.latex-math-bcancel,.latex-text-bcancel{background:linear-gradient(to bottom right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px));padding:0 2px;}
+.latex-math-xcancel,.latex-text-xcancel{background:linear-gradient(to top right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px)),linear-gradient(to bottom right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px));padding:0 2px;}
 h1{font-size:1.9rem;text-align:center;margin-bottom:0.4rem;}
 .latex-doc-author,.latex-doc-date{text-align:center;color:#475569;margin-bottom:0.25rem;}
 .latex-abstract{margin:1.5rem 2rem;font-size:0.95rem;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:0.9rem 0;}
@@ -699,11 +835,91 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
     }
   }, [compiled.diagnostics]);
 
+  const handleInsertUsePackage = (pkgName: string) => {
+    const cleanPkg = pkgName.trim();
+    if (!cleanPkg) return;
+    const src = data.source || "";
+    const existing = extractRequestedPackages(src);
+    if (existing.some((p) => p.name.toLowerCase() === cleanPkg.toLowerCase())) {
+      flash(`\\usepackage{${cleanPkg}} is already in this document`);
+      return;
+    }
+    const lineToInsert = `\\usepackage{${cleanPkg}}`;
+    const lines = src.split(/\r?\n/);
+    let insertAtLine = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*\\begin\{document\}/.test(lines[i])) break;
+      if (/^\s*\\usepackage\b/.test(lines[i])) insertAtLine = i + 1;
+      else if (insertAtLine < 0 && /^\s*\\documentclass\b/.test(lines[i])) insertAtLine = i + 1;
+    }
+    let nextSrc: string;
+    if (insertAtLine >= 0) {
+      lines.splice(insertAtLine, 0, lineToInsert);
+      nextSrc = lines.join("\n");
+    } else {
+      nextSrc = `${lineToInsert}\n${src}`;
+    }
+    updateData({ source: nextSrc });
+    flash(`Added \\usepackage{${cleanPkg}} — downloading from CTAN…`);
+  };
+
+  const handleRefreshPackage = async (pkgName: string) => {
+    const key = pkgName.toLowerCase();
+    setLoadedPackages((prev) => ({
+      ...prev,
+      [key]: {
+        ...(prev[key] ?? { name: pkgName, options: [], line: 1 }),
+        status: "downloading",
+      },
+    }));
+    const res = await downloadLatexPackage(pkgName, { forceRefresh: true });
+    setLoadedPackages((prev) => {
+      const cur = prev[key] ?? { name: pkgName, options: [], line: 1 };
+      if (res.ok) {
+        return {
+          ...prev,
+          [key]: { ...cur, status: "ready", payload: res.payload, error: undefined },
+        };
+      }
+      return {
+        ...prev,
+        [key]: { ...cur, status: res.status, error: res.error },
+      };
+    });
+    setPkgCacheVersion((v) => v + 1);
+    flash(res.ok ? `Updated ${pkgName} from CTAN` : `Could not refresh ${pkgName}`);
+  };
+
+  const handleClearPackageCache = async () => {
+    await clearAllCachedLatexPackages();
+    setPkgCacheVersion((v) => v + 1);
+    flash("Cleared local CTAN package cache");
+  };
+
+  const packageEntries = useMemo(() => Object.values(loadedPackages), [loadedPackages]);
+  const downloadingPackages = useMemo(
+    () => packageEntries.filter((p) => p.status === "downloading"),
+    [packageEntries]
+  );
+  const missingPackages = useMemo(
+    () => packageEntries.filter((p) => !p.isDependency && p.status === "not-found"),
+    [packageEntries]
+  );
+  const cachedTotalCount = useMemo(
+    () => getAllCachedLatexPackages().length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pkgCacheVersion]
+  );
+
   const errorCount = compiled.diagnostics.filter((d) => d.severity === "error").length;
   const warnCount = compiled.diagnostics.filter((d) => d.severity === "warning").length;
 
-  const paperWidthPx = data.paperSize === "a4" ? 710 : 732;
-  const paperHeightPx = data.paperSize === "a4" ? 1004 : 947;
+  const effectivePaperSize = compiled.pageLayout.paperSizeOverride || data.paperSize;
+  const isLandscape = Boolean(compiled.pageLayout.landscape);
+  const baseW = effectivePaperSize === "a4" ? 710 : 732;
+  const baseH = effectivePaperSize === "a4" ? 1004 : 947;
+  const paperWidthPx = isLandscape ? baseH : baseW;
+  const paperHeightPx = isLandscape ? baseW : baseH;
   const fontScaleClass =
     data.fontScale === "compact"
       ? "text-[13.5px]"
@@ -711,11 +927,12 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
       ? "text-[17px]"
       : "text-[15px]";
   const paperFontFamily =
-    data.theme === "modern"
+    compiled.pageLayout.fontFamilyOverride ||
+    (data.theme === "modern"
       ? '"Inter", -apple-system, BlinkMacSystemFont, sans-serif'
       : data.theme === "academic-serif"
       ? '"EB Garamond", "Source Serif 4", Georgia, serif'
-      : '"Source Serif 4", Georgia, "Times New Roman", serif';
+      : '"Source Serif 4", Georgia, "Times New Roman", serif');
 
   return (
     <div
@@ -831,6 +1048,31 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
             >
               <ListTree className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Outline</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPackagesOpen((v) => !v)}
+              title="LaTeX CTAN Packages (auto-downloaded on \\usepackage)"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                packagesOpen
+                  ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                  : missingPackages.length > 0
+                  ? "border-[#F59E0B] bg-[#FFFBEB] text-[#B45309]"
+                  : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
+              }`}
+            >
+              {downloadingPackages.length > 0 ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F766E]" />
+              ) : (
+                <Package className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">Packages</span>
+              {packageEntries.length > 0 && (
+                <span className="rounded-full bg-[#0F766E]/12 px-1.5 py-0.2 font-mono-code text-[10px] font-bold text-[#0F766E]">
+                  {packageEntries.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -1436,7 +1678,8 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
           <div className="flex min-w-0 flex-1 flex-col bg-[#E8EEF0]">
             <div className="flex items-center justify-between border-b border-[#D4DFE2] bg-[#F5F9FA] px-3 py-1.5 text-[11px] text-[#475569]">
               <span className="font-semibold text-[#0F172A]">
-                Live Typeset Preview ({data.paperSize.toUpperCase()} · {compiled.pages.length}{" "}
+                Live Typeset Preview ({effectivePaperSize.toUpperCase()}
+                {isLandscape ? " Landscape" : ""} · {compiled.pages.length}{" "}
                 {compiled.pages.length === 1 ? "page" : "pages"})
               </span>
               <div className="flex items-center gap-1.5">
@@ -1496,20 +1739,53 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                       {page.html ? (
                         <article
                           dir="ltr"
-                          className={`moon-latex-paper select-text rounded-md border border-[#D4DDE0] bg-white px-14 py-14 shadow-lg ${fontScaleClass}`}
+                          className={`moon-latex-paper flex flex-col select-text rounded-md border border-[#D4DDE0] bg-white shadow-lg ${fontScaleClass} ${
+                            compiled.pageLayout.parskip ? "latex-parskip" : ""
+                          }`}
                           style={{
                             fontFamily: paperFontFamily,
                             minHeight: `${paperHeightPx}px`,
+                            padding: compiled.pageLayout.paddingCss || "56px",
+                            lineHeight: compiled.pageLayout.lineHeight,
                           }}
-                          dangerouslySetInnerHTML={{ __html: page.html }}
-                        />
+                        >
+                          {compiled.pageLayout.header && (
+                            <div className="latex-running-header">
+                              <span className="text-left">{compiled.pageLayout.header.left || ""}</span>
+                              <span className="text-center">{compiled.pageLayout.header.center || ""}</span>
+                              <span className="text-right">{compiled.pageLayout.header.right || ""}</span>
+                            </div>
+                          )}
+                          <div
+                            className="flex-1"
+                            dangerouslySetInnerHTML={{ __html: page.html }}
+                          />
+                          {compiled.pageLayout.footer && (
+                            <div className="latex-running-footer">
+                              <span className="text-left">{compiled.pageLayout.footer.left || ""}</span>
+                              <span className="text-center">
+                                {(compiled.pageLayout.footer.center || "").replace(
+                                  /\\thepage\b/g,
+                                  String(page.pageNumber)
+                                )}
+                              </span>
+                              <span className="text-right">
+                                {(compiled.pageLayout.footer.right || "").replace(
+                                  /\\thepage\b/g,
+                                  String(page.pageNumber)
+                                )}
+                              </span>
+                            </div>
+                          )}
+                        </article>
                       ) : (
                         <article
                           dir="ltr"
-                          className={`moon-latex-paper flex flex-col items-center justify-center rounded-md border border-[#D4DDE0] bg-white px-14 py-14 shadow-lg ${fontScaleClass}`}
+                          className={`moon-latex-paper flex flex-col items-center justify-center rounded-md border border-[#D4DDE0] bg-white shadow-lg ${fontScaleClass}`}
                           style={{
                             fontFamily: paperFontFamily,
                             minHeight: `${paperHeightPx}px`,
+                            padding: compiled.pageLayout.paddingCss || "56px",
                           }}
                         >
                           <div className="text-center text-sm italic text-[#94A3B8]">
@@ -1532,6 +1808,259 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
               </div>
             </div>
           </div>
+        )}
+
+        {/* Collapsible CTAN Packages Auto-Loader Panel */}
+        {packagesOpen && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-[#DCE5E6] bg-white">
+            <div className="flex items-center justify-between border-b border-[#EEF3F4] px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <Package className="h-3.5 w-3.5 text-[#0F766E]" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F172A]">
+                  CTAN Auto-Packages
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPackagesOpen(false)}
+                className="rounded p-0.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-3 text-xs">
+              {/* Auto-detected packages in current document */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                    Active in Document ({packageEntries.length})
+                  </span>
+                  {downloadingPackages.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0F766E]">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Downloading…
+                    </span>
+                  )}
+                </div>
+
+                {packageEntries.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#DCE5E6] bg-[#F8FAFC] p-3 text-[11px] text-[#64748B]">
+                    Add{" "}
+                    <code className="font-mono-code text-[#0F766E]">
+                      \usepackage&#123;physics&#125;
+                    </code>{" "}
+                    (or any CTAN package) to automatically download and cache it like Overleaf.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {packageEntries.map((pkg) => {
+                      const p = pkg.payload;
+                      const isExpanded = expandedStyPkg === pkg.name.toLowerCase();
+                      const badge =
+                        pkg.status === "downloading"
+                          ? { text: "Downloading…", cls: "bg-[#F0FDFA] text-[#0F766E]" }
+                          : pkg.status === "ready"
+                          ? {
+                              text: p?.version ? `CTAN v${p.version}` : "CTAN Ready",
+                              cls: "bg-[#ECFDF5] text-[#047857]",
+                            }
+                          : pkg.status === "cached"
+                          ? {
+                              text: p?.version ? `Cached v${p.version}` : "Cached Offline",
+                              cls: "bg-[#F0FDFA] text-[#0F766E]",
+                            }
+                          : pkg.status === "builtin"
+                          ? { text: "Built-in", cls: "bg-[#EFF6FF] text-[#1D4ED8]" }
+                          : pkg.status === "not-found"
+                          ? { text: "Not Found", cls: "bg-[#FEF2F2] text-[#B91C1C]" }
+                          : { text: "Offline", cls: "bg-[#FFFBEB] text-[#B45309]" };
+
+                      const defCounts = [
+                        p?.macros.length ? `${p.macros.length} macros` : "",
+                        p?.mathOperators.length ? `${p.mathOperators.length} ops` : "",
+                        p?.colors.length ? `${p.colors.length} colors` : "",
+                        p?.commands.length ? `${p.commands.length} cmds` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+
+                      return (
+                        <div
+                          key={pkg.name.toLowerCase()}
+                          className="rounded-xl border border-[#E2E8F0] bg-[#FAFDFD] p-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToLine(pkg.line)}
+                                  className="truncate font-mono-code text-xs font-bold text-[#0F172A] hover:text-[#0F766E]"
+                                  title={`Jump to line ${pkg.line}`}
+                                >
+                                  {pkg.name}
+                                </button>
+                                {pkg.isDependency && (
+                                  <span className="rounded bg-[#E2E8F0] px-1 py-0.2 text-[9px] font-semibold text-[#475569]">
+                                    dep
+                                  </span>
+                                )}
+                              </div>
+                              {pkg.options.length > 0 && (
+                                <div className="mt-0.5 truncate font-mono-code text-[10px] text-[#64748B]">
+                                  [{pkg.options.join(", ")}]
+                                </div>
+                              )}
+                            </div>
+
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                            >
+                              {pkg.status === "downloading" && (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              )}
+                              {badge.text}
+                            </span>
+                          </div>
+
+                          {(p?.caption || pkg.error) && (
+                            <p className="mt-1 text-[11px] leading-snug text-[#475569]">
+                              {pkg.error || p?.caption}
+                            </p>
+                          )}
+
+                          {defCounts && (
+                            <div className="mt-1 font-mono-code text-[10px] text-[#0F766E]">
+                              {defCounts}
+                            </div>
+                          )}
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10.5px]">
+                            <button
+                              type="button"
+                              onClick={() => void handleRefreshPackage(pkg.name)}
+                              className="inline-flex items-center gap-1 font-semibold text-[#64748B] hover:text-[#0F766E]"
+                              title="Re-download latest version from CTAN"
+                            >
+                              <RefreshCw className="h-2.5 w-2.5" /> Refresh
+                            </button>
+                            {p?.ctanUrl && (
+                              <a
+                                href={p.ctanUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 font-semibold text-[#0F766E] hover:underline"
+                              >
+                                CTAN <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            )}
+                            {p?.styPreview && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedStyPkg(isExpanded ? null : pkg.name.toLowerCase())
+                                }
+                                className="inline-flex items-center gap-0.5 font-semibold text-[#475569] hover:text-[#0F172A]"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="h-3 w-3" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3" />
+                                )}
+                                {p.sourceFileName || `${pkg.name}.sty`}
+                              </button>
+                            )}
+                          </div>
+
+                          {isExpanded && p?.styPreview && (
+                            <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-[#CBD5E1] bg-[#0F172A] p-2 font-mono-code text-[10px] leading-relaxed text-[#CBD5E1]">
+                              {p.styPreview.slice(0, 6000)}
+                            </pre>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Search & Auto-Add from CTAN */}
+              <div className="border-t border-[#EEF3F4] pt-3">
+                <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                  Search CTAN Packages (6,000+)
+                </div>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+                  <input
+                    value={pkgSearchQuery}
+                    onChange={(e) => setPkgSearchQuery(e.target.value)}
+                    placeholder="Search physics, tikz, siunitx, chem..."
+                    className="w-full rounded-lg border border-[#CBD9DC] bg-[#F8FAFB] py-1.5 pr-7 pl-8 text-xs text-[#0F172A] outline-none focus:border-[#0F766E] focus:bg-white"
+                  />
+                  {pkgSearching && (
+                    <Loader2 className="absolute top-2 right-2 h-3.5 w-3.5 animate-spin text-[#0F766E]" />
+                  )}
+                </div>
+
+                <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+                  {pkgSearchHits.map((hit) => {
+                    const alreadyUsed = Boolean(loadedPackages[hit.key.toLowerCase()]);
+                    return (
+                      <div
+                        key={hit.key}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-[#EEF3F4] bg-white p-2 hover:border-[#99F6E4]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-mono-code text-[11.5px] font-bold text-[#0F172A]">
+                            {hit.key}
+                          </div>
+                          <div className="line-clamp-2 text-[10.5px] text-[#64748B]">
+                            {hit.caption}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={alreadyUsed}
+                          onClick={() => handleInsertUsePackage(hit.key)}
+                          className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-2 py-1 text-[10.5px] font-semibold transition ${
+                            alreadyUsed
+                              ? "bg-[#F1F5F9] text-[#94A3B8]"
+                              : "bg-[#0F766E] text-white hover:bg-[#115E59]"
+                          }`}
+                        >
+                          {alreadyUsed ? (
+                            "Added"
+                          ) : (
+                            <>
+                              <Plus className="h-3 w-3" /> Add
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {pkgSearchHits.length === 0 && !pkgSearching && (
+                    <div className="py-4 text-center text-[11px] text-[#94A3B8]">
+                      No matching CTAN packages found.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[#EEF3F4] bg-[#F8FAFB] px-3 py-2 text-[10.5px] text-[#64748B]">
+              <span>{cachedTotalCount} cached offline</span>
+              {cachedTotalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearPackageCache()}
+                  className="inline-flex items-center gap-1 font-semibold text-[#64748B] hover:text-[#B91C1C]"
+                >
+                  <Trash2 className="h-3 w-3" /> Clear cache
+                </button>
+              )}
+            </div>
+          </aside>
         )}
       </div>
 
@@ -1596,6 +2125,45 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
               : warnCount > 0
               ? `${warnCount} warning${warnCount === 1 ? "" : "s"}`
               : `Compiled in ${compiled.compileMs} ms`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPackagesOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold transition ${
+              downloadingPackages.length > 0
+                ? "bg-[#F0FDFA] text-[#0F766E]"
+                : missingPackages.length > 0
+                ? "bg-[#FFFBEB] text-[#B45309]"
+                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+            }`}
+            title="Inspect automatically downloaded CTAN LaTeX packages"
+          >
+            {downloadingPackages.length > 0 ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>
+                  Downloading {downloadingPackages.map((p) => p.name).slice(0, 2).join(", ")}
+                  {downloadingPackages.length > 2 ? ` +${downloadingPackages.length - 2}` : ""}…
+                </span>
+              </>
+            ) : missingPackages.length > 0 ? (
+              <>
+                <AlertTriangle className="h-3 w-3" />
+                <span>{missingPackages.length} pkg not found</span>
+              </>
+            ) : packageEntries.length > 0 ? (
+              <>
+                <Package className="h-3 w-3 text-[#0F766E]" />
+                <span>
+                  {packageEntries.length} {packageEntries.length === 1 ? "package" : "packages"} · CTAN
+                </span>
+              </>
+            ) : (
+              <>
+                <Package className="h-3 w-3" />
+                <span>CTAN Auto-Packages</span>
+              </>
+            )}
           </button>
           <span>{compiled.wordCount} {t("editor.words")}</span>
           <span>·</span>

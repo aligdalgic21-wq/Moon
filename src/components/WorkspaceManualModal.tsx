@@ -495,6 +495,10 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
             detail: "Supports theorem, lemma, definition, proof (with QED), tabular tables, figures with captions, footnotes, \\setcounter/\\addtocounter/\\stepcounter, multi-page \\newpage sheets, \\label/\\ref/\\eqref, \\cite, and custom \\newcommand macros.",
           },
           {
+            label: "Automatic CTAN Package Downloading (Overleaf-Style)",
+            detail: "Write \\usepackage{physics}, \\usepackage{siunitx}, \\usepackage{mhchem}, \\usepackage{cancel}, \\usepackage{tcolorbox}, \\usepackage{tikz}, \\usepackage{algorithm2e}, \\usepackage{geometry}, or any of 6,000+ CTAN packages—MoonLaTeX automatically downloads .sty definitions via Cloudflare, caches them offline in your browser, activates their commands/macros/colors, and adds them to Tab autocomplete.",
+          },
+          {
             label: "VS Code-Style Tab Autocomplete",
             detail: "Predicts LaTeX commands, environments, math symbols, counters, labels, citations, and repeated document terms as inline ghost text—press Tab to accept, Alt+] to cycle, or Ctrl+Right to accept word by word.",
           },
