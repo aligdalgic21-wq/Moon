@@ -86,10 +86,18 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
     if (!importer) return;
     setImportBusyKind(kind);
     setImportNotice(null);
-    const res = await importer(file);
-    setImportBusyKind(null);
-    if (!res.ok) {
-      setImportNotice({ ok: false, text: res.message });
+    try {
+      const res = await importer(file);
+      if (!res.ok) {
+        setImportNotice({ ok: false, text: res.message });
+      }
+    } catch (err) {
+      setImportNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : "Could not import this file.",
+      });
+    } finally {
+      setImportBusyKind(null);
     }
   };
 
@@ -128,6 +136,8 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
       await runImport("auto", file, onImportSlideFile);
     } else if (onImportSheetFile) {
       await runImport("auto", file, onImportSheetFile);
+    } else if (onImportLatexFile) {
+      await runImport("auto", file, onImportLatexFile);
     }
   };
 

@@ -80,6 +80,9 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
       return { ...DEFAULT_WORKSPACE_SETTINGS, language: detectBrowserLanguage() };
     }
     const parsed = JSON.parse(raw) as Partial<WorkspaceSettings>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...DEFAULT_WORKSPACE_SETTINGS, language: detectBrowserLanguage() };
+    }
     const lang = isSupportedLanguage(parsed.language)
       ? parsed.language
       : detectBrowserLanguage();
@@ -158,7 +161,14 @@ export function loadWorkspaceFiles(): WorkspaceFile[] {
     const parsed = JSON.parse(raw) as WorkspaceFile[];
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((f) => f && ALLOWED_WORKSPACE_KINDS.has(f.kind))
+      .filter(
+        (f) =>
+          f &&
+          typeof f === "object" &&
+          typeof f.id === "string" &&
+          typeof f.name === "string" &&
+          ALLOWED_WORKSPACE_KINDS.has(f.kind)
+      )
       .map((f) =>
         f.subjectId && LEGACY_STARTER_SUBJECT_IDS.has(f.subjectId)
           ? { ...f, subjectId: null }

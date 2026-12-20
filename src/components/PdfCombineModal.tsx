@@ -95,10 +95,12 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
   if (!open) return null;
 
   const addLocalFiles = async (fileList: FileList | File[]) => {
+    if (combining) return;
     const arr = Array.from(fileList);
     if (!arr.length) return;
     setErrorText(null);
     const added: CombineQueueItem[] = [];
+    let failedCount = 0;
     for (const f of arr) {
       try {
         const bytes = new Uint8Array(await f.arrayBuffer());
@@ -111,16 +113,23 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
           mime: f.type,
         });
       } catch {
-        // skip unreadable file
+        failedCount++;
       }
     }
     if (added.length > 0) {
       setQueue((prev) => [...prev, ...added]);
     }
+    if (failedCount > 0) {
+      setErrorText(
+        failedCount === 1
+          ? "1 selected file could not be read."
+          : `${failedCount} selected files could not be read.`
+      );
+    }
   };
 
   const addCurrentPdf = () => {
-    if (!currentPdfBytes) return;
+    if (combining || !currentPdfBytes) return;
     setErrorText(null);
     setQueue((prev) => [
       ...prev,
@@ -138,6 +147,7 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
   };
 
   const addWorkspaceFile = (wf: WorkspaceFile) => {
+    if (combining) return;
     setErrorText(null);
     const kindMap: Record<WorkspaceFile["kind"], CombineItemKind> = {
       doc: "moondoc",
@@ -159,9 +169,9 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
   };
 
   const moveItem = (idx: number, dir: -1 | 1) => {
-    const target = idx + dir;
-    if (target < 0 || target >= queue.length) return;
     setQueue((prev) => {
+      const target = idx + dir;
+      if (idx < 0 || idx >= prev.length || target < 0 || target >= prev.length) return prev;
       const next = [...prev];
       const [moved] = next.splice(idx, 1);
       next.splice(target, 0, moved);
@@ -170,10 +180,12 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
   };
 
   const removeItem = (id: string) => {
+    if (combining) return;
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleCombine = async () => {
+    if (combining) return;
     if (queue.length === 0) {
       setErrorText("Add at least one file to combine into a PDF.");
       return;
@@ -266,7 +278,7 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
             onDrop={(e) => {
               e.preventDefault();
               setDragOver(false);
-              if (e.dataTransfer.files?.length) {
+              if (!combining && e.dataTransfer.files?.length) {
                 void addLocalFiles(e.dataTransfer.files);
               }
             }}
@@ -288,16 +300,18 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
+                disabled={combining}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B81D24] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#96161C]"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B81D24] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#96161C] disabled:opacity-40"
               >
                 <Plus className="h-3.5 w-3.5" /> {t("combine.addDevice")}
               </button>
               {currentPdfBytes && currentPdfBytes.byteLength > 0 && (
                 <button
                   type="button"
+                  disabled={combining}
                   onClick={addCurrentPdf}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-3 py-1.5 text-xs font-semibold text-[#292524] hover:border-[#B81D24] hover:text-[#B81D24]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-3 py-1.5 text-xs font-semibold text-[#292524] hover:border-[#B81D24] hover:text-[#B81D24] disabled:opacity-40"
                 >
                   <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" /> {t("combine.includeCurrent")}
                 </button>
@@ -305,8 +319,9 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
               {workspaceFiles.length > 0 && (
                 <button
                   type="button"
+                  disabled={combining}
                   onClick={() => setShowWorkspacePicker((s) => !s)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
                     showWorkspacePicker
                       ? "border-[#B81D24] bg-[#FDF2F2] text-[#96161C]"
                       : "border-[#E6DEDE] bg-white text-[#292524] hover:border-[#B81D24]"
@@ -329,8 +344,9 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
                   <button
                     key={wf.id}
                     type="button"
+                    disabled={combining}
                     onClick={() => addWorkspaceFile(wf)}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-2 text-left text-xs transition hover:border-[#B81D24]"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-2 text-left text-xs transition hover:border-[#B81D24] disabled:opacity-40"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       {workspaceIcon(wf.kind)}
@@ -352,8 +368,9 @@ export const PdfCombineModal: React.FC<PdfCombineModalProps> = ({
               {queue.length > 0 && (
                 <button
                   type="button"
+                  disabled={combining}
                   onClick={() => setQueue([])}
-                  className="text-[11px] font-semibold text-[#B81D24] hover:underline"
+                  className="text-[11px] font-semibold text-[#B81D24] hover:underline disabled:opacity-40"
                 >
                   {t("combine.clearList")}
                 </button>

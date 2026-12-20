@@ -19,6 +19,10 @@ export async function getPdfJs(): Promise<PdfJsLib> {
         pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
       }
       return pdfjs as unknown as PdfJsLib;
+    }).catch((err) => {
+      // Allow a retry after a transient chunk-load failure instead of caching the rejection forever
+      pdfjsModulePromise = null;
+      throw err;
     });
   }
   return pdfjsModulePromise;

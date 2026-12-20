@@ -114,7 +114,8 @@ function matchesCriterion(val: EvalResult, criterionRaw: string): boolean {
     const rhs = opMatch[2].trim();
     const numVal = toNumber(val);
     const numRhs = Number(rhs);
-    if (!Number.isNaN(numVal) && !Number.isNaN(numRhs)) {
+    // Blank cells and blank criteria never take part in numeric comparisons (Excel semantics)
+    if (String(val).trim() !== "" && rhs !== "" && !Number.isNaN(numVal) && !Number.isNaN(numRhs)) {
       if (op === ">=") return numVal >= numRhs;
       if (op === "<=") return numVal <= numRhs;
       if (op === "<>") return numVal !== numRhs;
@@ -150,6 +151,7 @@ function evaluateFunction(
   if (fn === "IF") {
     if (args.length < 2) return "#ERROR!";
     const cond = evaluateExpression(args[0], tab, visited, cache);
+    if (typeof cond === "string" && cond.startsWith("#")) return cond;
     const truthy = typeof cond === "boolean" ? cond : Boolean(cond) && cond !== "FALSE" && cond !== 0;
     return truthy
       ? evaluateExpression(args[1], tab, visited, cache)
@@ -595,8 +597,8 @@ function evaluateArithmetic(input: string): EvalResult {
   try {
     if (tokens.length === 0) return "";
     const result = parseAddSub();
-    if (pos < tokens.length) return "#ERROR!";
     if (divByZero) return "#DIV/0!";
+    if (pos < tokens.length) return "#ERROR!";
     if (!Number.isFinite(result)) return "#NUM!";
     return Math.round(result * 1e10) / 1e10;
   } catch {

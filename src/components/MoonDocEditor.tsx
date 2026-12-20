@@ -254,14 +254,67 @@ interface MoonDocEditorProps {
 
 const PAGE_BREAK_MARKER = '<hr data-moon-page-break="true" />';
 
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const SUSPICIOUS_HTML_RE =
+  /<(script|iframe|object|embed|svg|math|base|meta|link|form)\b|\son[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
+
+function stripUnsafeEditorHtml(html: string): string {
+  if (!html || !SUSPICIOUS_HTML_RE.test(html) || typeof DOMParser === "undefined") {
+    return html;
+  }
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.body
+    .querySelectorAll("script,iframe,object,embed,svg,math,base,meta,link,form")
+    .forEach((el) => el.remove());
+  doc.body.querySelectorAll("*").forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (
+        name === "href" ||
+        name === "src" ||
+        name === "xlink:href" ||
+        name === "action" ||
+        name === "formaction"
+      ) {
+        const cleaned = attr.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+        if (
+          cleaned.startsWith("javascript:") ||
+          cleaned.startsWith("vbscript:") ||
+          cleaned.startsWith("data:text/html")
+        ) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  });
+  return doc.body.innerHTML;
+}
+
 function normalizeDocPages(data: MoonDocData): string[] {
-  if (Array.isArray(data.pages) && data.pages.length > 0) {
-    return data.pages;
+  let rawPages: string[];
+  if (
+    Array.isArray(data.pages) &&
+    data.pages.length > 0 &&
+    !(data.pages.length === 1 && !data.pages[0] && Boolean(data.html))
+  ) {
+    rawPages = data.pages;
+  } else if (data.html && data.html.includes("data-moon-page-break")) {
+    rawPages = data.html.split(/<hr[^>]*data-moon-page-break=["']true["'][^>]*\/?>/i);
+  } else {
+    rawPages = [data.html || ""];
   }
-  if (data.html && data.html.includes("data-moon-page-break")) {
-    return data.html.split(/<hr[^>]*data-moon-page-break=["']true["'][^>]*\/?>/i);
-  }
-  return [data.html || ""];
+  return rawPages.map(stripUnsafeEditorHtml);
 }
 
 export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
@@ -296,19 +349,49 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const docImportInputRef = useRef<HTMLInputElement | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const importingDocRef = useRef(false);
 
   const pages = useMemo(() => normalizeDocPages(data), [data]);
   const docStyle = useMemo(() => resolveDocStyle(data), [data]);
   const canvasCssVars = useMemo(() => buildDocCanvasCssVars(data), [data]);
   const safeActivePageIdx = Math.min(activePageIndex, Math.max(0, pages.length - 1));
 
+  const latestRef = useRef({
+    data,
+    pages,
+    safeActivePageIdx,
+    docStyle,
+    onChange,
+    onRename,
+  });
+  latestRef.current = { data, pages, safeActivePageIdx, docStyle, onChange, onRename };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
   const getActiveEditor = (): HTMLDivElement | null => {
     return pageRefs.current[safeActivePageIdx] || pageRefs.current[0] || null;
   };
 
   const flash = (msg: string) => {
+    if (!mountedRef.current) return;
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
     setStatusNotice(msg);
-    setTimeout(() => setStatusNotice((cur) => (cur === msg ? null : cur)), 2800);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setStatusNotice((cur) => (cur === msg ? null : cur));
+    }, 2800);
   };
 
   // Sync external document/page changes cleanly without clobbering active cursor
@@ -321,27 +404,35 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
     });
   }, [pages]);
 
-  const emitPages = (nextPages: string[], extraPatch?: Partial<MoonDocData>) => {
+  const emitPages = (
+    nextPages: string[],
+    extraPatch?: Partial<MoonDocData>,
+    baseData: MoonDocData = latestRef.current.data
+  ) => {
     const safePages = nextPages.length > 0 ? nextPages : [""];
     const combinedHtml = safePages.length === 1 ? safePages[0] : safePages.join(PAGE_BREAK_MARKER);
-    const tmp = document.createElement("div");
+    const inertDoc = document.implementation.createHTMLDocument("");
+    const tmp = inertDoc.createElement("div");
     tmp.innerHTML = safePages.join(" ");
     const plain = (tmp.textContent || "").trim();
     const words = plain ? plain.split(/\s+/).length : 0;
     const nextData: MoonDocData = {
-      ...data,
+      ...baseData,
       ...extraPatch,
       pages: safePages,
       html: combinedHtml,
     };
     const pgLabel = safePages.length > 1 ? ` · ${safePages.length} pages` : "";
-    onChange(nextData, `${words} words · ${nextData.pageSize.toUpperCase()}${pgLabel}`);
+    latestRef.current.onChange(
+      nextData,
+      `${words} words · ${nextData.pageSize.toUpperCase()}${pgLabel}`
+    );
   };
 
-  const emitActivePageHtml = (pageIdx = safeActivePageIdx) => {
+  const emitActivePageHtml = (pageIdx = latestRef.current.safeActivePageIdx) => {
     const node = pageRefs.current[pageIdx];
     if (!node) return;
-    const nextPages = pages.map((p, i) => (i === pageIdx ? node.innerHTML : p));
+    const nextPages = latestRef.current.pages.map((p, i) => (i === pageIdx ? node.innerHTML : p));
     emitPages(nextPages);
   };
 
@@ -464,10 +555,11 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
   };
 
   const insertHtmlAtCursor = (html: string) => {
-    const host = getActiveEditor();
+    const pageIdx = latestRef.current.safeActivePageIdx;
+    const host = pageRefs.current[pageIdx] || pageRefs.current[0] || null;
     host?.focus();
     document.execCommand("insertHTML", false, html);
-    emitActivePageHtml(safeActivePageIdx);
+    emitActivePageHtml(pageIdx);
   };
 
   const handleAddPage = () => {
@@ -511,9 +603,11 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
+      if (!mountedRef.current) return;
+      if (typeof reader.result === "string" && reader.result.startsWith("data:image/")) {
+        const st = latestRef.current.docStyle;
         insertHtmlAtCursor(
-          `<p><img src="${reader.result}" alt="${file.name}" style="max-width:100%;border-radius:${docStyle.calloutRadius}px;border:1px solid ${docStyle.tableBorderColor};margin:8px 0;" /></p>`
+          `<p><img src="${reader.result}" alt="${escapeHtmlAttr(file.name)}" style="max-width:100%;border-radius:${st.calloutRadius}px;border:1px solid ${st.tableBorderColor};margin:8px 0;" /></p>`
         );
         flash(`Inserted image ${file.name}`);
       }
@@ -523,25 +617,33 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
   };
 
   const importSingleDocumentFile = async (file: File) => {
+    if (importingDocRef.current) return;
+    importingDocRef.current = true;
     setImportingDoc(true);
     try {
       const res = await importDocumentFileToMoonDoc(file);
+      if (!mountedRef.current) return;
+      const cur = latestRef.current;
       if (pageRefs.current[0]) {
         pageRefs.current[0].innerHTML = res.html;
       }
-      onChange(
-        { ...data, html: res.html, pages: [res.html] },
-        `${res.wordCount} words · ${data.pageSize.toUpperCase()}`
+      cur.onChange(
+        { ...cur.data, html: res.html, pages: [res.html] },
+        `${res.wordCount} words · ${cur.data.pageSize.toUpperCase()}`
       );
-      onRename(res.title);
+      cur.onRename(res.title);
       setActivePageIndex(0);
       const warnSuffix = res.warnings.length > 0 ? ` (${res.warnings[0]})` : "";
       flash(`Imported ${res.formatLabel}: ${res.title} · ${res.wordCount} words${warnSuffix}`);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Could not import this document file.";
       flash(msg);
     } finally {
-      setImportingDoc(false);
+      importingDocRef.current = false;
+      if (mountedRef.current) {
+        setImportingDoc(false);
+      }
     }
   };
 
@@ -556,8 +658,20 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
     if (!findText.trim()) return;
     const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(escaped, "gi");
+    // Replace only inside text nodes so tag names, attributes and entities are never corrupted.
+    const inertDoc = document.implementation.createHTMLDocument("");
     const nextPages = pages.map((pg, idx) => {
-      const updated = pg.replace(regex, replaceText);
+      const holder = inertDoc.createElement("div");
+      holder.innerHTML = pg;
+      const walker = inertDoc.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      let textNode = walker.nextNode();
+      while (textNode) {
+        const value = textNode.nodeValue || "";
+        const replaced = value.replace(regex, () => replaceText);
+        if (replaced !== value) textNode.nodeValue = replaced;
+        textNode = walker.nextNode();
+      }
+      const updated = holder.innerHTML;
       const node = pageRefs.current[idx];
       if (node) node.innerHTML = updated;
       return updated;
@@ -588,7 +702,13 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
   };
 
   const handleExportPdf = async (openInStudio: boolean) => {
-    const bytes = await exportMoonDocToPdf(fileName, data);
+    let bytes: Awaited<ReturnType<typeof exportMoonDocToPdf>>;
+    try {
+      bytes = await exportMoonDocToPdf(fileName, data);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Could not export this document to PDF.");
+      return;
+    }
     const pdfName = `${fileName.replace(/\.(pdf|html|md|doc)$/i, "")}.pdf`;
     if (openInStudio) {
       onOpenInMoonPdf(bytes, pdfName);
@@ -607,10 +727,10 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
       .map(
         (pg, idx) =>
           `<article class="page">${
-            data.headerText ? `<header>${data.headerText}</header>` : ""
+            data.headerText ? `<header>${escapeHtmlAttr(data.headerText)}</header>` : ""
           }<div class="content">${pg}</div>${
             data.footerText || data.showPageNumbers
-              ? `<footer><span>${data.footerText}</span>${
+              ? `<footer><span>${escapeHtmlAttr(data.footerText)}</span>${
                   data.showPageNumbers ? `<span>Page ${idx + 1} of ${pages.length}</span>` : ""
                 }</footer>`
               : ""
@@ -618,7 +738,7 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
       )
       .join("\n");
 
-    const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"><title>${fileName}</title><style>
+    const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlAttr(fileName)}</title><style>
 body{margin:0;padding:32px;background:#f3f4f6;font-family:${formatFontStack(data.fontFamily)};font-size:${data.fontSize};color:${st.textColor};line-height:${st.lineHeight};letter-spacing:${st.letterSpacing}em;}
 .page{max-width:${pageWidthPx}px;margin:0 auto 28px;${bgCss}border:${st.pageBorderWidth}px ${st.pageBorderStyle} ${st.pageBorderColor || "transparent"};border-radius:${st.pageRadius}px;padding:48px 56px;box-shadow:0 8px 24px rgba(15,23,42,.1);}
 h1,h2,h3{font-family:${formatFontStack(st.headingFont)};color:${st.headingColor};}
@@ -637,10 +757,16 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
   };
 
   const handleExportMarkdown = () => {
-    const tmp = document.createElement("div");
+    const inertDoc = document.implementation.createHTMLDocument("");
+    const tmp = inertDoc.createElement("div");
     tmp.innerHTML = pages.join("\n");
     const lines: string[] = [];
     tmp.childNodes.forEach((n) => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        const txt = (n.textContent || "").trim();
+        if (txt) lines.push(`${txt}\n`);
+        return;
+      }
       if (n.nodeType !== Node.ELEMENT_NODE) return;
       const el = n as HTMLElement;
       const tag = el.tagName.toLowerCase();
@@ -664,7 +790,8 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
   };
 
   const stats = useMemo(() => {
-    const tmp = document.createElement("div");
+    const inertDoc = document.implementation.createHTMLDocument("");
+    const tmp = inertDoc.createElement("div");
     tmp.innerHTML = pages.join(" ");
     const text = (tmp.textContent || "").trim();
     const words = text ? text.split(/\s+/).length : 0;
@@ -1392,9 +1519,11 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
           if (dropped.type.startsWith("image/")) {
             const reader = new FileReader();
             reader.onload = () => {
-              if (typeof reader.result === "string") {
+              if (!mountedRef.current) return;
+              if (typeof reader.result === "string" && reader.result.startsWith("data:image/")) {
+                const st = latestRef.current.docStyle;
                 insertHtmlAtCursor(
-                  `<p><img src="${reader.result}" alt="${dropped.name}" style="max-width:100%;border-radius:${docStyle.calloutRadius}px;border:1px solid ${docStyle.tableBorderColor};margin:8px 0;" /></p>`
+                  `<p><img src="${reader.result}" alt="${escapeHtmlAttr(dropped.name)}" style="max-width:100%;border-radius:${st.calloutRadius}px;border:1px solid ${st.tableBorderColor};margin:8px 0;" /></p>`
                 );
                 flash(`Inserted image ${dropped.name}`);
               }

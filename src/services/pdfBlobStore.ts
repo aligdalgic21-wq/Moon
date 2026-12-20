@@ -79,7 +79,9 @@ function openBlobDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (cachedDbPromise) return cachedDbPromise;
 
-  const openPromise = new Promise<IDBDatabase | null>((resolve) => {
+  let syncFailed = false;
+  let openPromise!: Promise<IDBDatabase | null>;
+  openPromise = new Promise<IDBDatabase | null>((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -93,6 +95,15 @@ function openBlobDb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => {
         const db = req.result;
+        if (cachedDbPromise !== openPromise) {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          resolve(null);
+          return;
+        }
         db.onversionchange = () => {
           if (cachedDbPromise === openPromise) cachedDbPromise = null;
           try {
@@ -115,12 +126,14 @@ function openBlobDb(): Promise<IDBDatabase | null> {
         resolve(null);
       };
     } catch {
-      if (cachedDbPromise === openPromise) cachedDbPromise = null;
+      syncFailed = true;
       resolve(null);
     }
   });
 
-  cachedDbPromise = openPromise;
+  if (!syncFailed) {
+    cachedDbPromise = openPromise;
+  }
   return openPromise;
 }
 

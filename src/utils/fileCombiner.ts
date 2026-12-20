@@ -120,14 +120,28 @@ function pageDimsFor(size: CombinePageSize, landscape = false): [number, number]
 
 /** Decode XML entities cleanly without requiring a browser DOM (works in Node tests too) */
 function decodeXmlEntities(s: string): string {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)));
+  return s.replace(/&(amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#\d+);/g, (match, ent: string) => {
+    switch (ent) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+        return "'";
+      default: {
+        const cp = ent.startsWith("#x")
+          ? parseInt(ent.slice(2), 16)
+          : parseInt(ent.slice(1), 10);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+          ? String.fromCodePoint(cp)
+          : match;
+      }
+    }
+  });
 }
 
 /** Render plain / structured paragraphs into crisp paginated PDF bytes */
@@ -244,7 +258,11 @@ async function renderTablesToPdf(
   }
 
   for (const tbl of nonEmptyTables) {
-    const colCount = Math.min(10, Math.max(1, ...tbl.rows.map((r) => r.length)));
+    let maxRowCols = 1;
+    for (const r of tbl.rows) {
+      if (r.length > maxRowCols) maxRowCols = r.length;
+    }
+    const colCount = Math.min(10, maxRowCols);
     const landscape = colCount >= 5;
     const [pageW, pageH] = pageDimsFor(pageSize, landscape);
     const margin = 40;
@@ -370,6 +388,79 @@ function parseCsvRows(text: string): string[][] {
   return rows;
 }
 
+function guessImageMime(name: string, mime: string): string {
+  if (mime && mime.trim()) return mime;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (/\.jpe?g$/.test(lower)) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  return "image/png";
+}
+
+async function rasterizeImageBlobToPng(blob: Blob, preferImgElement: boolean): Promise<Uint8Array> {
+  if (typeof document === "undefined") {
+    throw new Error("Image conversion requires a browser canvas.");
+  }
+  const canvas = document.createElement("canvas");
+  try {
+    if (!preferImgElement && typeof createImageBitmap !== "undefined") {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        try {
+          canvas.width = Math.max(1, bitmap.width);
+          canvas.height = Math.max(1, bitmap.height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas unavailable for image conversion.");
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(bitmap, 0, 0);
+        } finally {
+          bitmap.close();
+        }
+        const outBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/png")
+        );
+        if (!outBlob) throw new Error("Unable to encode image to PNG.");
+        return new Uint8Array(await outBlob.arrayBuffer());
+      } catch {
+        // Fall through to HTMLImageElement loader (handles SVG and formats createImageBitmap rejects)
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Could not decode image."));
+        el.src = url;
+      });
+      const w = img.naturalWidth || img.width || 800;
+      const h = img.naturalHeight || img.height || 600;
+      canvas.width = Math.max(1, w);
+      canvas.height = Math.max(1, h);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable for image conversion.");
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const outBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/png")
+      );
+      if (!outBlob) throw new Error("Unable to encode image to PNG.");
+      return new Uint8Array(await outBlob.arrayBuffer());
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 /** Convert an image of any browser-supported format (PNG, JPEG, WebP, GIF, BMP, SVG) into a PDF page */
 async function imageBytesToPdf(
   bytes: Uint8Array,
@@ -379,41 +470,39 @@ async function imageBytesToPdf(
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const lower = name.toLowerCase();
-  const m = mime.toLowerCase();
+  const effectiveMime = guessImageMime(name, mime);
+  const m = effectiveMime.toLowerCase();
 
   let pngOrJpgBytes = bytes;
   let isPng = m.includes("png") || lower.endsWith(".png");
   let isJpg = m.includes("jpeg") || m.includes("jpg") || /\.jpe?g$/.test(lower);
+  const isSvg = m.includes("svg") || lower.endsWith(".svg");
 
   // Convert WebP / GIF / BMP / SVG cleanly to PNG via offscreen canvas in the browser
   if (!isPng && !isJpg) {
-    if (typeof document === "undefined" || typeof createImageBitmap === "undefined") {
+    if (typeof document === "undefined") {
       throw new Error(`Image format ${name} requires a browser canvas to convert.`);
     }
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    const blob = new Blob([copy], { type: mime || "image/png" });
-    const bitmap = await createImageBitmap(blob);
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas unavailable for image conversion.");
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const outBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/png")
-    );
-    if (!outBlob) throw new Error("Unable to encode image to PNG.");
-    pngOrJpgBytes = new Uint8Array(await outBlob.arrayBuffer());
+    const blob = new Blob([copy], { type: effectiveMime });
+    pngOrJpgBytes = await rasterizeImageBlobToPng(blob, isSvg);
     isPng = true;
   }
 
-  const embedded = isPng
-    ? await pdfDoc.embedPng(pngOrJpgBytes)
-    : await pdfDoc.embedJpg(pngOrJpgBytes);
+  let embedded;
+  try {
+    embedded = isPng
+      ? await pdfDoc.embedPng(pngOrJpgBytes)
+      : await pdfDoc.embedJpg(pngOrJpgBytes);
+  } catch (err) {
+    if (typeof document === "undefined") throw err;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const fallbackBlob = new Blob([copy], { type: effectiveMime });
+    pngOrJpgBytes = await rasterizeImageBlobToPng(fallbackBlob, isSvg);
+    embedded = await pdfDoc.embedPng(pngOrJpgBytes);
+  }
 
   const imgW = embedded.width;
   const imgH = embedded.height;
@@ -422,10 +511,17 @@ async function imageBytesToPdf(
     // Preserve aspect ratio at comfortable ~72pt scale capped to readable bounds
     const maxDim = 842;
     const scale = Math.min(1, maxDim / Math.max(imgW, imgH, 1));
-    const pw = Math.max(200, Math.round(imgW * scale));
-    const ph = Math.max(200, Math.round(imgH * scale));
+    const drawW = Math.max(1, Math.round(imgW * scale));
+    const drawH = Math.max(1, Math.round(imgH * scale));
+    const pw = Math.max(200, drawW);
+    const ph = Math.max(200, drawH);
     const page = pdfDoc.addPage([pw, ph]);
-    page.drawImage(embedded, { x: 0, y: 0, width: pw, height: ph });
+    page.drawImage(embedded, {
+      x: (pw - drawW) / 2,
+      y: (ph - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
   } else {
     const landscape = imgW > imgH * 1.15;
     const [pw, ph] = pageDimsFor(pageSize, landscape);
@@ -456,14 +552,17 @@ async function docxBytesToPdf(
   }
 
   const blocks: Array<{ kind: "h1" | "h2" | "p" | "li"; text: string }> = [];
-  const paraMatches = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) || [];
+  const paraRegex = /<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)/g;
+  let pm: RegExpExecArray | null;
 
-  for (const para of paraMatches) {
+  while ((pm = paraRegex.exec(xml)) !== null) {
+    const para = pm[1];
+    if (para === undefined) continue;
     const textParts: string[] = [];
-    const runRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
+    const runRegex = /<w:t\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:t>)/g;
     let m: RegExpExecArray | null;
     while ((m = runRegex.exec(para)) !== null) {
-      textParts.push(decodeXmlEntities(m[1]));
+      if (m[1] !== undefined) textParts.push(decodeXmlEntities(m[1]));
     }
     const text = textParts.join("").trim();
     if (!text) continue;
@@ -496,13 +595,19 @@ async function xlsxBytesToPdf(
   const sharedStrings: string[] = [];
   const ssXml = await zip.readText("xl/sharedStrings.xml");
   if (ssXml) {
-    const siMatches = ssXml.match(/<si\b[^>]*>[\s\S]*?<\/si>/g) || [];
-    for (const si of siMatches) {
+    const siRegex = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = siRegex.exec(ssXml)) !== null) {
+      const si = sm[1];
+      if (si === undefined) {
+        sharedStrings.push("");
+        continue;
+      }
       const parts: string[] = [];
-      const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+      const tRegex = /<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g;
       let m: RegExpExecArray | null;
       while ((m = tRegex.exec(si)) !== null) {
-        parts.push(decodeXmlEntities(m[1]));
+        if (m[1] !== undefined) parts.push(decodeXmlEntities(m[1]));
       }
       sharedStrings.push(parts.join(""));
     }
@@ -528,33 +633,36 @@ async function xlsxBytesToPdf(
     let maxRow = -1;
     let maxCol = -1;
 
-    const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    // Self-closing empty cells (`<c r="A1" s="1"/>`) must not swallow the following cell
+    const cellRegex = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
     let cm: RegExpExecArray | null;
     while ((cm = cellRegex.exec(sheetXml)) !== null) {
       const attrs = cm[1];
-      const inner = cm[2];
-      const refMatch = /r="([A-Z]+\d+)"/i.exec(attrs);
+      const inner = cm[2] ?? "";
+      const refMatch = /\br="([A-Z]+\d+)"/i.exec(attrs);
       if (!refMatch) continue;
       const parsed = parseCellRef(refMatch[1]);
       if (!parsed) continue;
 
-      const typeMatch = /t="([^"]+)"/.exec(attrs);
+      const typeMatch = /\bt="([^"]+)"/.exec(attrs);
       const cellType = typeMatch?.[1] || "";
       let val = "";
 
       if (cellType === "s") {
-        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        const vMatch = /<v\b[^>]*?(?:\/>|>([\s\S]*?)<\/v>)/.exec(inner);
         const idx = parseInt(vMatch?.[1] || "-1", 10);
         val = idx >= 0 ? sharedStrings[idx] || "" : "";
       } else if (cellType === "inlineStr") {
         const parts: string[] = [];
-        const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        const tRegex = /<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g;
         let tm: RegExpExecArray | null;
-        while ((tm = tRegex.exec(inner)) !== null) parts.push(decodeXmlEntities(tm[1]));
+        while ((tm = tRegex.exec(inner)) !== null) {
+          if (tm[1] !== undefined) parts.push(decodeXmlEntities(tm[1]));
+        }
         val = parts.join("");
       } else {
-        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(inner);
-        val = vMatch ? decodeXmlEntities(vMatch[1]) : "";
+        const vMatch = /<v\b[^>]*?(?:\/>|>([\s\S]*?)<\/v>)/.exec(inner);
+        val = vMatch?.[1] !== undefined ? decodeXmlEntities(vMatch[1]) : "";
       }
 
       if (val.trim()) {
@@ -612,12 +720,16 @@ async function pptxBytesToPdf(bytes: Uint8Array, name: string): Promise<Uint8Arr
     const xml = await zip.readText(slidePaths[i]);
     if (!xml) continue;
     const paras: string[] = [];
-    const pMatches = xml.match(/<a:p\b[^>]*>[\s\S]*?<\/a:p>/g) || [];
-    for (const pm of pMatches) {
+    const pRegex = /<a:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/a:p>)/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pRegex.exec(xml)) !== null) {
+      if (pm[1] === undefined) continue;
       const parts: string[] = [];
-      const tRegex = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g;
+      const tRegex = /<a:t\b[^>]*?(?:\/>|>([\s\S]*?)<\/a:t>)/g;
       let tm: RegExpExecArray | null;
-      while ((tm = tRegex.exec(pm)) !== null) parts.push(decodeXmlEntities(tm[1]));
+      while ((tm = tRegex.exec(pm[1])) !== null) {
+        if (tm[1] !== undefined) parts.push(decodeXmlEntities(tm[1]));
+      }
       const line = sanitizePdfText(parts.join(""));
       if (line) paras.push(line);
     }
@@ -778,7 +890,10 @@ async function convertQueueItemToPdfBytes(
     if (wf.kind === "pdf") {
       const pdfData = wf.data as MoonPdfData;
       const key = pdfData.blobKey || wf.id;
-      const fromDb = await loadPdfBinary(key);
+      let fromDb = await loadPdfBinary(key);
+      if ((!fromDb || fromDb.byteLength === 0) && key !== wf.id) {
+        fromDb = await loadPdfBinary(wf.id);
+      }
       const rawBytes =
         fromDb && fromDb.byteLength > 0
           ? fromDb

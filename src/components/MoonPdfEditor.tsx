@@ -306,6 +306,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
   const activePointerIdRef = useRef<number | null>(null);
   const activePointerTypeRef = useRef<string | null>(null);
+  const suppressedPointerIdRef = useRef<number | null>(null);
   const strokeStartTimeRef = useRef<number>(0);
   const erasingActiveRef = useRef(false);
   const pendingEraseIdsRef = useRef<Set<string>>(new Set());
@@ -328,6 +329,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   const instrumentPrefsRef = useRef<Record<ActivePenInstrument, InstrumentPrefs>>(instrumentPrefs);
   const activeShapeKindRef = useRef<SnappedShapeKind>(activeShapeKind);
   const annotationsRef = useRef<PdfAnnotation[]>(annotations);
+  const undoStackRef = useRef<PdfAnnotation[][]>(undoStack);
+  const redoStackRef = useRef<PdfAnnotation[][]>(redoStack);
   const activeStrokeRef = useRef<PdfStrokePoint[] | null>(null);
   const snappedShapeRef = useRef<SnappedShapeKind | null>(null);
   const snappedAnchorOverlayRef = useRef<SnappedAnchorCue>(null);
@@ -364,6 +367,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   instrumentPrefsRef.current = instrumentPrefs;
   activeShapeKindRef.current = activeShapeKind;
   annotationsRef.current = annotations;
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
   canvasDimsRef.current = canvasDims;
   zoomRef.current = zoom;
   numPagesRef.current = numPages;
@@ -389,6 +394,10 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const thumbRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const renderSeqRef = useRef(0);
+  const docLoadEpochRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const statusTimerRef = useRef<number | null>(null);
+  const triggerClickTimerRef = useRef<number | null>(null);
   const renderedKeyRef = useRef<string>("");
   const lastGoodPdfBytesRef = useRef<Uint8Array | null>(null);
   const thumbnailsRef = useRef<Record<string, string>>({});
@@ -423,7 +432,13 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
   const flashStatus = useCallback((msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage((cur) => (cur === msg ? null : cur)), 3400);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    statusTimerRef.current = window.setTimeout(() => {
+      statusTimerRef.current = null;
+      setStatusMessage((cur) => (cur === msg ? null : cur));
+    }, 3400);
   }, []);
 
   // Auto-detect stylus presence silently on first pen pointer event (finger drawing works automatically until then)
@@ -498,9 +513,14 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   }, [annotations, currentPage, canvasDims, zoom, redrawCommittedInkNow]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (liveInkRafRef.current !== null) window.cancelAnimationFrame(liveInkRafRef.current);
       if (pinchRafRef.current !== null) window.cancelAnimationFrame(pinchRafRef.current);
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+      if (triggerClickTimerRef.current !== null) window.clearTimeout(triggerClickTimerRef.current);
     };
   }, []);
 
@@ -593,11 +613,48 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     setPageJumpInput(String(currentPage + 1));
   }, [currentPage]);
 
+  const applyLoadedDocument = useCallback(
+    (
+      bytes: Uint8Array,
+      opts?: { template?: PdfPaperTemplateId; tone?: PdfPaperTone }
+    ) => {
+      const tpl = opts?.template ?? "blank";
+      const tone = opts?.tone ?? "white";
+      docLoadEpochRef.current += 1;
+      pendingSavedPagesRef.current = null;
+      renderedKeyRef.current = "";
+      pagesRef.current = [];
+      annotationsRef.current = [];
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      pdfBytesRef.current = bytes;
+      setPdfLoadError(null);
+      setPasswordRequired(false);
+      setPdfPassword("");
+      setPdfPasswordInput("");
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedAnnId(null);
+      setQuickPalette(null);
+      setPages([]);
+      setAnnotations([]);
+      setWatermark("");
+      setSearchQuery("");
+      setNotePaperTemplate(tpl);
+      setNotePaperTone(tone);
+      setCurrentPage(0);
+      setPdfBytes(bytes);
+    },
+    []
+  );
+
   // Load initial PDF ONCE per mounted fileId (IndexedDB -> Cache Storage mirror -> base64 fallback).
   // NEVER destructively overwrite an existing PDF with a blank 1-page PDF if storage hiccups!
   // Never depends on initialData?.pdfBase64 so auto-saving never wipes or re-imports the active PDF!
   useEffect(() => {
     let cancelled = false;
+    const myEpoch = docLoadEpochRef.current;
+    const isStale = () => cancelled || docLoadEpochRef.current !== myEpoch;
     async function init() {
       setLoadingPdf(true);
       const initData = initialDataRef.current;
@@ -615,7 +672,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
         if ((!fromBlob || fromBlob.byteLength === 0) && blobKey !== fileId) {
           fromBlob = await loadPdfBinary(fileId);
         }
-        if (cancelled) return;
+        if (isStale()) return;
 
         if (fromBlob && fromBlob.byteLength > 0) {
           pendingSavedPagesRef.current = initData?.pages || null;
@@ -634,7 +691,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
         if (initData?.pdfBase64) {
           const bytes = base64ToUint8(initData.pdfBase64);
-          if (!cancelled && bytes.byteLength > 0) {
+          if (!isStale() && bytes.byteLength > 0) {
             pendingSavedPagesRef.current = initData.pages || null;
             savedBinaryRef.current = bytes;
             // Self-heal durable IndexedDB + Cache Storage mirror in background
@@ -654,7 +711,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
         if (expectedExistingPdf) {
           // Preserve metadata/annotations in state and refuse to overwrite the file with a blank page!
-          if (!cancelled) {
+          if (!isStale()) {
             setAnnotations(initData?.annotations || []);
             setWatermark(initData?.watermark || "");
             setNotePaperTemplate(initData?.paperTemplate || "blank");
@@ -667,7 +724,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
         }
 
         const blank = await generateBlankPdf(1);
-        if (!cancelled) {
+        if (!isStale()) {
           pendingSavedPagesRef.current = null;
           setPdfLoadError(null);
           setPdfBytes(blank);
@@ -679,7 +736,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       } catch (err) {
         console.error("Failed to initialize PDF:", err);
         if (expectedExistingPdf) {
-          if (!cancelled) {
+          if (!isStale()) {
             setAnnotations(initData?.annotations || []);
             setWatermark(initData?.watermark || "");
             setNotePaperTemplate(initData?.paperTemplate || "blank");
@@ -690,7 +747,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
           }
         } else {
           const blank = await generateBlankPdf(1);
-          if (!cancelled) {
+          if (!isStale()) {
             pendingSavedPagesRef.current = null;
             setPdfBytes(blank);
             setAnnotations([]);
@@ -698,7 +755,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
           }
         }
       } finally {
-        if (!cancelled) setLoadingPdf(false);
+        if (!isStale()) setLoadingPdf(false);
       }
     }
     init();
@@ -711,46 +768,67 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   useEffect(() => {
     if (!triggerAction) return;
     if (triggerAction === "upload") {
-      setTimeout(() => openInputRef.current?.click(), 80);
+      if (triggerClickTimerRef.current !== null) {
+        window.clearTimeout(triggerClickTimerRef.current);
+      }
+      triggerClickTimerRef.current = window.setTimeout(() => {
+        triggerClickTimerRef.current = null;
+        openInputRef.current?.click();
+      }, 80);
     } else if (triggerAction === "merge") {
       setShowCombineModal(true);
     } else if (triggerAction === "images") {
-      setTimeout(() => imageInputRef.current?.click(), 80);
+      if (triggerClickTimerRef.current !== null) {
+        window.clearTimeout(triggerClickTimerRef.current);
+      }
+      triggerClickTimerRef.current = window.setTimeout(() => {
+        triggerClickTimerRef.current = null;
+        imageInputRef.current?.click();
+      }, 80);
     } else if (triggerAction === "signoff") {
-      generateSignOffPdf().then(async (b) => {
-        await savePdfBinary(fileId, b);
-        savedBinaryRef.current = b;
-        pendingSavedPagesRef.current = null;
-        setPdfBytes(b);
-        setAnnotations([]);
-        setCurrentPage(0);
-        onRenameRef.current("Approval & Sign-Off Form.pdf");
-        flashStatus("Loaded Sign-Off Form template");
-      });
+      generateSignOffPdf()
+        .then(async (b) => {
+          await savePdfBinary(fileId, b);
+          if (!isMountedRef.current) return;
+          savedBinaryRef.current = b;
+          applyLoadedDocument(b);
+          onRenameRef.current("Approval & Sign-Off Form.pdf");
+          flashStatus("Loaded Sign-Off Form template");
+        })
+        .catch((err) => {
+          console.error("Failed to load Sign-Off Form:", err);
+          if (isMountedRef.current) flashStatus("Unable to generate Sign-Off Form.");
+        });
     } else if (triggerAction === "sample") {
-      generateSampleMoonPdf().then(async (b) => {
-        await savePdfBinary(fileId, b);
-        savedBinaryRef.current = b;
-        pendingSavedPagesRef.current = null;
-        setPdfBytes(b);
-        setAnnotations([]);
-        setCurrentPage(0);
-        onRenameRef.current("Multi-Page Review Sample.pdf");
-        flashStatus("Loaded Multi-Page Review Sample");
-      });
+      generateSampleMoonPdf()
+        .then(async (b) => {
+          await savePdfBinary(fileId, b);
+          if (!isMountedRef.current) return;
+          savedBinaryRef.current = b;
+          applyLoadedDocument(b);
+          onRenameRef.current("Multi-Page Review Sample.pdf");
+          flashStatus("Loaded Multi-Page Review Sample");
+        })
+        .catch((err) => {
+          console.error("Failed to load sample PDF:", err);
+          if (isMountedRef.current) flashStatus("Unable to generate sample PDF.");
+        });
     } else if (triggerAction === "blank") {
-      generateBlankPdf(1).then(async (b) => {
-        await savePdfBinary(fileId, b);
-        savedBinaryRef.current = b;
-        pendingSavedPagesRef.current = null;
-        setPdfBytes(b);
-        setAnnotations([]);
-        setCurrentPage(0);
-        onRenameRef.current("Untitled.pdf");
-      });
+      generateBlankPdf(1)
+        .then(async (b) => {
+          await savePdfBinary(fileId, b);
+          if (!isMountedRef.current) return;
+          savedBinaryRef.current = b;
+          applyLoadedDocument(b);
+          onRenameRef.current("Untitled.pdf");
+        })
+        .catch((err) => {
+          console.error("Failed to load blank PDF:", err);
+          if (isMountedRef.current) flashStatus("Unable to create blank PDF.");
+        });
     }
     onClearTriggerAction?.();
-  }, [triggerAction, onClearTriggerAction, flashStatus, fileId]);
+  }, [triggerAction, onClearTriggerAction, flashStatus, fileId, applyLoadedDocument]);
 
   // Open PDF document with PDF.js when bytes change — fast non-blocking open + clean worker destruction
   useEffect(() => {
@@ -1056,9 +1134,12 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
           transform: renderTransform,
         });
         renderTaskRef.current = task;
-        await task.promise;
-        if (renderTaskRef.current === task) {
-          renderTaskRef.current = null;
+        try {
+          await task.promise;
+        } finally {
+          if (renderTaskRef.current === task) {
+            renderTaskRef.current = null;
+          }
         }
         if (!cancelled && renderSeqRef.current === mySeq) {
           // Atomic single-frame swap onto visible canvas (zero blank flicker)
@@ -1299,9 +1380,12 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
           const renderTask = page.render({ canvasContext: tCtx, viewport: vp, canvas: tCanvas });
           thumbRenderTaskRef.current = renderTask;
-          await renderTask.promise;
-          if (thumbRenderTaskRef.current === renderTask) {
-            thumbRenderTaskRef.current = null;
+          try {
+            await renderTask.promise;
+          } finally {
+            if (thumbRenderTaskRef.current === renderTask) {
+              thumbRenderTaskRef.current = null;
+            }
           }
           if (cancelled || pdfDocRef.current !== activeDoc) break;
 
@@ -1510,6 +1594,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     clearGestureTimers();
     activePointerIdRef.current = null;
     activePointerTypeRef.current = null;
+    suppressedPointerIdRef.current = null;
     erasingActiveRef.current = false;
     eraseSnapshotPushedRef.current = false;
     if (pendingEraseIdsRef.current.size > 0) {
@@ -1535,37 +1620,63 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
   const commitAnnotationsWithUndo = useCallback(
     (updater: (prev: PdfAnnotation[]) => PdfAnnotation[]) => {
-      setAnnotations((prev) => {
-        const next = updater(prev);
-        if (next === prev) return prev;
-        setUndoStack((stack) => [...stack.slice(-59), prev]);
-        setRedoStack([]);
-        return next;
-      });
+      const prev = annotationsRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      annotationsRef.current = next;
+      const nextUndo = [...undoStackRef.current.slice(-59), prev];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setAnnotations(next);
+      setUndoStack(nextUndo);
+      setRedoStack([]);
+    },
+    []
+  );
+
+  const transformAnnotationsAndHistory = useCallback(
+    (transform: (list: PdfAnnotation[]) => PdfAnnotation[]) => {
+      const nextAnns = transform(annotationsRef.current);
+      const nextUndo = undoStackRef.current.map(transform);
+      const nextRedo = redoStackRef.current.map(transform);
+      annotationsRef.current = nextAnns;
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = nextRedo;
+      setAnnotations(nextAnns);
+      setUndoStack(nextUndo);
+      setRedoStack(nextRedo);
     },
     []
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const previous = stack[stack.length - 1];
-      setRedoStack((rStack) => [...rStack.slice(-59), annotationsRef.current]);
-      setAnnotations(previous);
-      setSelectedAnnId(null);
-      return stack.slice(0, -1);
-    });
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    const nextUndo = stack.slice(0, -1);
+    const nextRedo = [...redoStackRef.current.slice(-59), annotationsRef.current];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    annotationsRef.current = previous;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    setAnnotations(previous);
+    setSelectedAnnId(null);
   }, []);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((rStack) => {
-      if (rStack.length === 0) return rStack;
-      const next = rStack[rStack.length - 1];
-      setUndoStack((stack) => [...stack.slice(-59), annotationsRef.current]);
-      setAnnotations(next);
-      setSelectedAnnId(null);
-      return rStack.slice(0, -1);
-    });
+    const rStack = redoStackRef.current;
+    if (rStack.length === 0) return;
+    const next = rStack[rStack.length - 1];
+    const nextRedo = rStack.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-59), annotationsRef.current];
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    annotationsRef.current = next;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    setAnnotations(next);
+    setSelectedAnnId(null);
   }, []);
 
   const handleChangeGestureConfig = useCallback(
@@ -1848,6 +1959,10 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
       if (ev.touches.length >= 3) {
         cancelAccidentalTouchStroke();
+        if (pinchActivated) {
+          clearPinchDomTransform();
+          isPinchingRef.current = false;
+        }
         pinchStartDist = 0;
         pinchActivated = false;
         singleTracking = false;
@@ -1911,7 +2026,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
         }
         if (pinchActivated) {
           const fit = fitZoomRef.current;
-          const minZoom = Math.max(0.45, fit * 0.55);
+          const minZoom = Math.max(0.15, fit * 0.55);
           const maxZoom = 3.0;
           const rawZoom = pinchStartZoom * (curDist / pinchStartDist);
           const clampedZoom = Math.max(minZoom, Math.min(maxZoom, rawZoom));
@@ -1964,10 +2079,24 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     };
 
     const onTouchEnd = (ev: TouchEvent) => {
+      if (ev.type === "touchcancel") {
+        if (pinchActivated) {
+          clearPinchDomTransform();
+        }
+        pinchActivated = false;
+        pinchStartDist = 0;
+        isPinchingRef.current = false;
+        singleTracking = false;
+        cornerSwipeLocked = false;
+        maxTouchCount = 0;
+        startPositions.clear();
+        return;
+      }
+
       // Commit active pinch zoom
       if (pinchActivated && ev.touches.length < 2) {
         const fit = fitZoomRef.current;
-        const minZoom = Math.max(0.45, fit * 0.55);
+        const minZoom = Math.max(0.15, fit * 0.55);
         const maxZoom = 3.0;
         const rawNext = Math.max(
           minZoom,
@@ -2061,7 +2190,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
           return;
         }
         const fit = fitZoomRef.current;
-        const minZoom = Math.max(0.45, fit * 0.55);
+        const minZoom = Math.max(0.15, fit * 0.55);
         const maxZoom = 3.0;
         const factor = Math.exp(-ev.deltaY * 0.0045);
         const curZoom = zoomRef.current;
@@ -2132,6 +2261,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     stageEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     stageEl.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      clearPinchDomTransform();
+      isPinchingRef.current = false;
       stageEl.removeEventListener("pointerdown", onPointerDownCapture, { capture: true });
       window.removeEventListener("pointerup", onPointerEndCapture, { capture: true });
       window.removeEventListener("pointercancel", onPointerEndCapture, { capture: true });
@@ -2179,39 +2310,46 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     }
 
     // Partial precision eraser: slice touched stroke segments immediately
-    setAnnotations((prev) => {
-      let changed = false;
-      const out: PdfAnnotation[] = [];
+    const prev = annotationsRef.current;
+    let changed = false;
+    const out: PdfAnnotation[] = [];
 
-      for (const ann of prev) {
-        if (ann.pageIndex !== currentPage || ann.type !== "draw" || !ann.points) {
-          out.push(ann);
-          continue;
-        }
-        if (!hitTestStroke(ann.points, pt, radiusNorm)) {
-          out.push(ann);
-          continue;
-        }
-        changed = true;
-        const remaining = eraseStrokePartially(ann.points, pt, radiusNorm);
-        for (const seg of remaining) {
-          out.push({
-            ...ann,
-            id: uid("ann"),
-            points: seg,
-            snappedShape: undefined,
-          });
-        }
+    for (const ann of prev) {
+      if (ann.pageIndex !== currentPage || ann.type !== "draw" || !ann.points) {
+        out.push(ann);
+        continue;
       }
+      if (!hitTestStroke(ann.points, pt, radiusNorm)) {
+        out.push(ann);
+        continue;
+      }
+      const remaining = eraseStrokePartially(ann.points, pt, radiusNorm);
+      if (remaining.length === 1 && remaining[0] === ann.points) {
+        out.push(ann);
+        continue;
+      }
+      changed = true;
+      for (const seg of remaining) {
+        out.push({
+          ...ann,
+          id: uid("ann"),
+          points: seg,
+          snappedShape: undefined,
+        });
+      }
+    }
 
-      if (!changed) return prev;
-      if (!eraseSnapshotPushedRef.current) {
-        eraseSnapshotPushedRef.current = true;
-        setUndoStack((stack) => [...stack.slice(-59), prev]);
-        setRedoStack([]);
-      }
-      return out;
-    });
+    if (!changed) return;
+    if (!eraseSnapshotPushedRef.current) {
+      eraseSnapshotPushedRef.current = true;
+      const nextUndo = [...undoStackRef.current.slice(-59), prev];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setUndoStack(nextUndo);
+      setRedoStack([]);
+    }
+    annotationsRef.current = out;
+    setAnnotations(out);
   };
 
   const scheduleHoldShapeSnap = useCallback(() => {
@@ -2292,6 +2430,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     // Stylus barrel button toggles instantly between Eraser and last Pen instrument
     if (isBarrelToggle) {
       e.preventDefault();
+      suppressedPointerIdRef.current = e.pointerId;
       if (tool === "eraser") {
         setTool("draw");
         setPenStyle(lastActivePenRef.current);
@@ -2359,6 +2498,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
     if (tool === "text") {
       e.preventDefault();
+      suppressedPointerIdRef.current = e.pointerId;
       const id = uid("ann");
       const newAnn: PdfAnnotation = {
         id,
@@ -2377,6 +2517,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     }
     if (tool === "note") {
       e.preventDefault();
+      suppressedPointerIdRef.current = e.pointerId;
       const id = uid("ann");
       const newAnn: PdfAnnotation = {
         id,
@@ -2396,6 +2537,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     }
     if (tool === "stamp") {
       e.preventDefault();
+      suppressedPointerIdRef.current = e.pointerId;
       const id = uid("ann");
       const newAnn: PdfAnnotation = {
         id,
@@ -2487,6 +2629,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
             }
             activePointerIdRef.current = null;
             activePointerTypeRef.current = null;
+            suppressedPointerIdRef.current = capturedId;
             activeStrokeRef.current = null;
             paintLiveInkNow();
             setQuickPalette({
@@ -2500,10 +2643,16 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   };
 
   const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (suppressedPointerIdRef.current === e.pointerId) {
+      suppressedPointerIdRef.current = null;
+    }
     beginOverlayInteraction(e);
   };
 
   const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (suppressedPointerIdRef.current === e.pointerId) {
+      return;
+    }
     // Recovery for iPadOS Safari / WebKit swallowing the very first pointerdown after tapping a toolbar button:
     // If a stylus (or allowed touch) is actively pressed onto the glass (buttons/pressure > 0; never triggers on Hover!)
     // without an active gesture yet, seamlessly kick off the interaction right on this first pointermove.
@@ -2707,10 +2856,14 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
   };
 
   const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    clearGestureTimers();
+    if (suppressedPointerIdRef.current === e.pointerId) {
+      suppressedPointerIdRef.current = null;
+      return;
+    }
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
       return;
     }
+    clearGestureTimers();
     if (activePointerIdRef.current !== null) {
       try {
         overlayRef.current?.releasePointerCapture(activePointerIdRef.current);
@@ -2831,10 +2984,11 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
           : spec
       )
     );
-    // Keep existing annotations aligned with the rotated page content (90° CW: (x, y) -> (1 - y, x))
-    setAnnotations((prev) =>
-      prev.map((ann) => {
-        if (ann.pageIndex !== currentPage) return ann;
+    // Keep existing annotations (and undo/redo history) aligned with the rotated page content (90° CW: (x, y) -> (1 - y, x))
+    const rotPageIdx = currentPage;
+    transformAnnotationsAndHistory((list) =>
+      list.map((ann) => {
+        if (ann.pageIndex !== rotPageIdx) return ann;
         if (ann.type === "draw" && ann.points) {
           return {
             ...ann,
@@ -2918,8 +3072,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       });
       return next;
     });
-    setAnnotations((prev) =>
-      prev.map((a) => (a.pageIndex >= insertAt ? { ...a, pageIndex: a.pageIndex + 1 } : a))
+    transformAnnotationsAndHistory((list) =>
+      list.map((a) => (a.pageIndex >= insertAt ? { ...a, pageIndex: a.pageIndex + 1 } : a))
     );
     setNotePaperTemplate(templateId);
     setNotePaperTone(tone);
@@ -2937,38 +3091,32 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     templateId: PdfPaperTemplateId,
     tone: PdfPaperTone
   ) => {
-    const meta = getPaperTemplateMeta(templateId);
-    const bytes = await generatePaperTemplatePdf(templateId, tone, 1);
-    const dateStamp = new Date().toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-    });
-    await savePdfBinary(fileId, bytes);
-    savedBinaryRef.current = bytes;
-    pendingSavedPagesRef.current = null;
-    renderedKeyRef.current = "";
-    setPdfLoadError(null);
-    setPasswordRequired(false);
-    setPdfPassword("");
-    setUndoStack([]);
-    setRedoStack([]);
-    setSelectedAnnId(null);
-    setPdfBytes(bytes);
-    setAnnotations([]);
-    setCurrentPage(0);
-    setNotePaperTemplate(templateId);
-    setNotePaperTone(tone);
-    syncPenContrastForTone(tone);
-    onRenameRef.current(
-      templateId === "blank" && tone === "white"
-        ? "Untitled.pdf"
-        : `${meta.name} (${dateStamp}).pdf`
-    );
-    flashStatus(
-      templateId === "blank" && tone === "white"
-        ? "Created blank note"
-        : `Loaded ${meta.name}`
-    );
+    try {
+      const meta = getPaperTemplateMeta(templateId);
+      const bytes = await generatePaperTemplatePdf(templateId, tone, 1);
+      const dateStamp = new Date().toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      });
+      await savePdfBinary(fileId, bytes);
+      if (!isMountedRef.current) return;
+      savedBinaryRef.current = bytes;
+      applyLoadedDocument(bytes, { template: templateId, tone });
+      syncPenContrastForTone(tone);
+      onRenameRef.current(
+        templateId === "blank" && tone === "white"
+          ? "Untitled.pdf"
+          : `${meta.name} (${dateStamp}).pdf`
+      );
+      flashStatus(
+        templateId === "blank" && tone === "white"
+          ? "Created blank note"
+          : `Loaded ${meta.name}`
+      );
+    } catch (err) {
+      console.error("Failed to create paper template PDF:", err);
+      if (isMountedRef.current) flashStatus("Unable to load paper template.");
+    }
   };
 
   const handleAddBlankPage = () => {
@@ -2994,8 +3142,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       });
       return next;
     });
-    setAnnotations((prev) =>
-      prev.map((a) => (a.pageIndex >= insertAt ? { ...a, pageIndex: a.pageIndex + 1 } : a))
+    transformAnnotationsAndHistory((list) =>
+      list.map((a) => (a.pageIndex >= insertAt ? { ...a, pageIndex: a.pageIndex + 1 } : a))
     );
     setCurrentPage(insertAt);
     flashStatus(`Duplicated page ${currentPage + 1}`);
@@ -3009,11 +3157,12 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     const delIdx = currentPage;
     const nextLen = pages.length - 1;
     setPages((prev) => prev.filter((_, idx) => idx !== delIdx));
-    setAnnotations((prev) =>
-      prev
+    transformAnnotationsAndHistory((list) =>
+      list
         .filter((a) => a.pageIndex !== delIdx)
         .map((a) => (a.pageIndex > delIdx ? { ...a, pageIndex: a.pageIndex - 1 } : a))
     );
+    setSelectedAnnId(null);
     setCurrentPage(Math.max(0, Math.min(delIdx, nextLen - 1)));
     flashStatus(`Removed page ${delIdx + 1}`);
   };
@@ -3028,8 +3177,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       next.splice(target, 0, moved);
       return next;
     });
-    setAnnotations((prev) =>
-      prev.map((a) => {
+    transformAnnotationsAndHistory((list) =>
+      list.map((a) => {
         if (a.pageIndex === fromIdx) return { ...a, pageIndex: target };
         if (a.pageIndex === target) return { ...a, pageIndex: fromIdx };
         return a;
@@ -3077,24 +3226,9 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
 
       // Untouched blank note: persist binary immediately & reset all transient editor state cleanly
       await savePdfBinary(fileId, bytes);
+      if (!isMountedRef.current) return;
       savedBinaryRef.current = bytes;
-      pendingSavedPagesRef.current = null;
-      renderedKeyRef.current = "";
-      setPdfLoadError(null);
-      setPasswordRequired(false);
-      setPdfPassword("");
-      setPdfPasswordInput("");
-      setUndoStack([]);
-      setRedoStack([]);
-      setSelectedAnnId(null);
-      setQuickPalette(null);
-      setAnnotations([]);
-      setWatermark("");
-      setSearchQuery("");
-      setNotePaperTemplate("blank");
-      setNotePaperTone("white");
-      setCurrentPage(0);
-      setPdfBytes(bytes);
+      applyLoadedDocument(bytes);
       onRenameRef.current(file.name);
       flashStatus(t("pdf.statusOpened", { name: file.name }));
     } catch (err) {
@@ -3118,20 +3252,9 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       );
       const merged = await mergePdfFiles(buffers);
       await savePdfBinary(fileId, merged);
+      if (!isMountedRef.current) return;
       savedBinaryRef.current = merged;
-      pendingSavedPagesRef.current = null;
-      renderedKeyRef.current = "";
-      setPdfLoadError(null);
-      setPasswordRequired(false);
-      setPdfPassword("");
-      setUndoStack([]);
-      setRedoStack([]);
-      setSelectedAnnId(null);
-      setPdfBytes(merged);
-      setAnnotations([]);
-      setNotePaperTemplate("blank");
-      setNotePaperTone("white");
-      setCurrentPage(0);
+      applyLoadedDocument(merged);
       onRenameRef.current(`Merged (${list.length} PDFs).pdf`);
       flashStatus(`Merged ${list.length} PDF files`);
     } catch (err) {
@@ -3151,20 +3274,9 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       );
       const converted = await imagesToPdf(imgs);
       await savePdfBinary(fileId, converted);
+      if (!isMountedRef.current) return;
       savedBinaryRef.current = converted;
-      pendingSavedPagesRef.current = null;
-      renderedKeyRef.current = "";
-      setPdfLoadError(null);
-      setPasswordRequired(false);
-      setPdfPassword("");
-      setUndoStack([]);
-      setRedoStack([]);
-      setSelectedAnnId(null);
-      setPdfBytes(converted);
-      setAnnotations([]);
-      setNotePaperTemplate("blank");
-      setNotePaperTone("white");
-      setCurrentPage(0);
+      applyLoadedDocument(converted);
       onRenameRef.current(`Images Pack (${list.length}).pdf`);
       flashStatus(`Converted ${list.length} image(s) to PDF`);
     } catch (err) {
@@ -3183,7 +3295,9 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       if (trimmed.includes("-")) {
         const [a, b] = trimmed.split("-").map((n) => parseInt(n.trim(), 10));
         if (!Number.isNaN(a) && !Number.isNaN(b)) {
-          for (let i = Math.min(a, b); i <= Math.max(a, b); i++) indices.add(i - 1);
+          const lo = Math.max(1, Math.min(a, b));
+          const hi = Math.min(numPages, Math.max(a, b));
+          for (let i = lo; i <= hi; i++) indices.add(i - 1);
         }
       } else {
         const n = parseInt(trimmed, 10);
@@ -3401,9 +3515,10 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const minZ = Math.max(0.45, +(fitZoom * 0.55).toFixed(2));
+                  const minZ = Math.max(0.15, +(fitZoom * 0.55).toFixed(2));
                   const next = Math.max(minZ, +(zoom - 0.15).toFixed(2));
-                  if (Math.abs(next - fitZoom) <= 0.08 || (zoom > fitZoom && next <= fitZoom)) {
+                  const snapTol = Math.min(0.08, fitZoom * 0.09);
+                  if (Math.abs(next - fitZoom) <= snapTol || (zoom > fitZoom && next <= fitZoom)) {
                     setAutoFitWidth(true);
                     setZoom(fitZoom);
                     if (stageRef.current) stageRef.current.scrollLeft = 0;
@@ -3424,7 +3539,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                 type="button"
                 onClick={() => {
                   const next = Math.min(3.0, +(zoom + 0.15).toFixed(2));
-                  if (Math.abs(next - fitZoom) <= 0.08 || (zoom < fitZoom && next >= fitZoom)) {
+                  const snapTol = Math.min(0.08, fitZoom * 0.09);
+                  if (Math.abs(next - fitZoom) <= snapTol || (zoom < fitZoom && next >= fitZoom)) {
                     setAutoFitWidth(true);
                     setZoom(fitZoom);
                     if (stageRef.current) stageRef.current.scrollLeft = 0;
@@ -3491,9 +3607,10 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const minZ = Math.max(0.45, +(fitZoom * 0.55).toFixed(2));
+                        const minZ = Math.max(0.15, +(fitZoom * 0.55).toFixed(2));
                         const next = Math.max(minZ, +(zoom - 0.15).toFixed(2));
-                        if (Math.abs(next - fitZoom) <= 0.08 || (zoom > fitZoom && next <= fitZoom)) {
+                        const snapTol = Math.min(0.08, fitZoom * 0.09);
+                        if (Math.abs(next - fitZoom) <= snapTol || (zoom > fitZoom && next <= fitZoom)) {
                           setAutoFitWidth(true);
                           setZoom(fitZoom);
                           if (stageRef.current) stageRef.current.scrollLeft = 0;
@@ -3514,7 +3631,8 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                       type="button"
                       onClick={() => {
                         const next = Math.min(3.0, +(zoom + 0.15).toFixed(2));
-                        if (Math.abs(next - fitZoom) <= 0.08 || (zoom < fitZoom && next >= fitZoom)) {
+                        const snapTol = Math.min(0.08, fitZoom * 0.09);
+                        if (Math.abs(next - fitZoom) <= snapTol || (zoom < fitZoom && next >= fitZoom)) {
                           setAutoFitWidth(true);
                           setZoom(fitZoom);
                           if (stageRef.current) stageRef.current.scrollLeft = 0;
@@ -3683,15 +3801,18 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                         type="button"
                         onClick={async () => {
                           setShowNoteMenu(false);
-                          const b = await generateSignOffPdf();
-                          pendingSavedPagesRef.current = null;
-                          setPdfBytes(b);
-                          setAnnotations([]);
-                          setCurrentPage(0);
-                          setNotePaperTemplate("blank");
-                          setNotePaperTone("white");
-                          onRenameRef.current("Approval & Sign-Off Form.pdf");
-                          flashStatus("Loaded Sign-Off Form");
+                          try {
+                            const b = await generateSignOffPdf();
+                            await savePdfBinary(fileId, b);
+                            if (!isMountedRef.current) return;
+                            savedBinaryRef.current = b;
+                            applyLoadedDocument(b);
+                            onRenameRef.current("Approval & Sign-Off Form.pdf");
+                            flashStatus("Loaded Sign-Off Form");
+                          } catch (err) {
+                            console.error("Failed to load Sign-Off Form:", err);
+                            if (isMountedRef.current) flashStatus("Unable to generate Sign-Off Form.");
+                          }
                         }}
                         className="rounded-lg px-2.5 py-1.5 text-left font-medium text-[#57534E] hover:bg-[#FAF6F6] hover:text-[#1C1917]"
                       >
@@ -3701,15 +3822,18 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                         type="button"
                         onClick={async () => {
                           setShowNoteMenu(false);
-                          const b = await generateSampleMoonPdf();
-                          pendingSavedPagesRef.current = null;
-                          setPdfBytes(b);
-                          setAnnotations([]);
-                          setCurrentPage(0);
-                          setNotePaperTemplate("blank");
-                          setNotePaperTone("white");
-                          onRenameRef.current("Multi-Page Review Sample.pdf");
-                          flashStatus("Loaded Review Sample");
+                          try {
+                            const b = await generateSampleMoonPdf();
+                            await savePdfBinary(fileId, b);
+                            if (!isMountedRef.current) return;
+                            savedBinaryRef.current = b;
+                            applyLoadedDocument(b);
+                            onRenameRef.current("Multi-Page Review Sample.pdf");
+                            flashStatus("Loaded Review Sample");
+                          } catch (err) {
+                            console.error("Failed to load Review Sample:", err);
+                            if (isMountedRef.current) flashStatus("Unable to generate Review Sample.");
+                          }
                         }}
                         className="rounded-lg px-2.5 py-1.5 text-left font-medium text-[#57534E] hover:bg-[#FAF6F6] hover:text-[#1C1917]"
                       >
@@ -4393,6 +4517,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                           {isSelected && (
                             <button
                               type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 commitAnnotationsWithUndo((prev) => prev.filter((a) => a.id !== ann.id));
@@ -4426,6 +4551,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                           {isSelected && (
                             <button
                               type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 commitAnnotationsWithUndo((prev) => prev.filter((a) => a.id !== ann.id));
@@ -4482,6 +4608,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                         {isSelected && (
                           <button
                             type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               commitAnnotationsWithUndo((prev) => prev.filter((a) => a.id !== ann.id));
@@ -4613,21 +4740,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
         onCombined={(bytes, combinedName, totalPages, warnings) => {
           void savePdfBinary(fileId, bytes);
           savedBinaryRef.current = bytes;
-          pendingSavedPagesRef.current = null;
-          renderedKeyRef.current = "";
-          setPdfLoadError(null);
-          setPasswordRequired(false);
-          setPdfPassword("");
-          setUndoStack([]);
-          setRedoStack([]);
-          setSelectedAnnId(null);
-          setPdfBytes(bytes);
-          setAnnotations([]);
-          setWatermark("");
-          setSearchQuery("");
-          setNotePaperTemplate("blank");
-          setNotePaperTone("white");
-          setCurrentPage(0);
+          applyLoadedDocument(bytes);
           onRenameRef.current(combinedName);
           flashStatus(
             warnings.length > 0

@@ -323,7 +323,6 @@ export function styleTemplateToSheetStyle(tpl: StyleTemplate): SheetWorkbookStyl
 export function createBlankDocData(): MoonDocData {
   return {
     html: "",
-    pages: [""],
     fontFamily: "Inter",
     fontSize: "15px",
     accentColor: "#1D4E89",

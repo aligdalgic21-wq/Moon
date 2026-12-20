@@ -451,7 +451,7 @@ export function eraseStrokePartially(
     const b = points[i];
     const dist = Math.hypot(b.x - a.x, b.y - a.y);
     if (dist > maxStep) {
-      const steps = Math.min(48, Math.ceil(dist / maxStep));
+      const steps = Math.min(400, Math.ceil(dist / maxStep));
       for (let s = 1; s < steps; s++) {
         const t = s / steps;
         dense.push({
@@ -466,11 +466,13 @@ export function eraseStrokePartially(
 
   const chunks: PdfStrokePoint[][] = [];
   let current: PdfStrokePoint[] = [];
+  let erasedAny = false;
 
   for (const pt of dense) {
     const dx = pt.x - target.x;
     const dy = pt.y - target.y;
     if (dx * dx + dy * dy <= r2) {
+      erasedAny = true;
       if (current.length >= 2) {
         chunks.push(current);
       }
@@ -479,6 +481,7 @@ export function eraseStrokePartially(
       current.push(pt);
     }
   }
+  if (!erasedAny) return [points];
   if (current.length >= 2) {
     chunks.push(current);
   }

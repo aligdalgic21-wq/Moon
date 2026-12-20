@@ -766,7 +766,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>${compiled.title.replace(/</g, "&lt;")}</title>
+<title>${compiled.title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</title>
 <style>
 body{background:#e8eef0;margin:0;padding:32px 16px;font-family:"Source Serif 4",Georgia,serif;color:#111827;line-height:1.65;}
 .latex-page{max-width:${paperWidthPx}px;min-height:${paperHeightPx}px;margin:0 auto 28px;padding:${compiled.pageLayout.paddingCss || "56px"};background:#ffffff;border:1px solid #d4dde0;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.08);box-sizing:border-box;line-height:${compiled.pageLayout.lineHeight || 1.65};}
@@ -785,6 +785,12 @@ body{background:#e8eef0;margin:0;padding:32px 16px;font-family:"Source Serif 4",
 .latex-math-xcancel,.latex-text-xcancel{background:linear-gradient(to top right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px)),linear-gradient(to bottom right,transparent calc(50% - 0.8px),currentColor 50%,transparent calc(50% + 0.8px));padding:0 2px;}
 h1{font-size:1.9rem;text-align:center;margin-bottom:0.4rem;}
 .latex-doc-author,.latex-doc-date{text-align:center;color:#475569;margin-bottom:0.25rem;}
+.latex-doc-author-item{display:inline-block;margin:0 1.1em;vertical-align:top;}
+.latex-fn-mark{font-size:0.75em;font-weight:700;margin-left:1px;}
+.latex-footnotes{margin-top:2rem;font-size:0.85em;color:#475569;}
+.latex-footnote-rule{width:35%;border:none;border-top:1px solid #94a3b8;margin:0 0 0.6rem;}
+.latex-footnote-item{display:flex;gap:0.5rem;margin:0.35rem 0;}
+.latex-footnote-num{font-weight:700;flex-shrink:0;}
 .latex-abstract{margin:1.5rem 2rem;font-size:0.95rem;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:0.9rem 0;}
 .latex-abstract-title{text-align:center;font-weight:700;margin-bottom:0.4rem;}
 .latex-eq-row{display:flex;align-items:center;justify-content:space-between;margin:0.8rem 0;}
@@ -807,13 +813,17 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
   };
 
   const handleExportPdf = async (openInStudio: boolean) => {
-    const bytes = await exportMoonLatexToPdf(fileName, data);
     const pdfName = `${fileName.replace(/\.tex$/i, "")}.pdf`;
-    if (openInStudio) {
-      onOpenInMoonPdf(bytes, pdfName);
-    } else {
-      triggerFileDownload(bytes as BlobPart, pdfName, "application/pdf");
-      flash(`Downloaded ${pdfName}`);
+    try {
+      const bytes = await exportMoonLatexToPdf(fileName, data);
+      if (openInStudio) {
+        onOpenInMoonPdf(bytes, pdfName);
+      } else {
+        triggerFileDownload(bytes as BlobPart, pdfName, "application/pdf");
+        flash(`Downloaded ${pdfName}`);
+      }
+    } catch {
+      flash(`Could not export ${pdfName}`);
     }
   };
 

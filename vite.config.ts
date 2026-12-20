@@ -251,9 +251,11 @@ const PDFJS_EXTRA_URLS = ${JSON.stringify(pdfjsAssets.extraUrls, null, 2)};
  * redirected === false across all hosts and browsers.
  */
 async function cleanResponse(res) {
-  if (!res) return res;
-  if (!res.redirected && res.type !== "opaqueredirect") return res;
-  const body = await res.arrayBuffer();
+  if (!res || !res.redirected || res.type === "opaqueredirect" || res.status < 200 || res.status > 599) {
+    return res;
+  }
+  const nullBody = res.status === 204 || res.status === 205 || res.status === 304;
+  const body = nullBody ? null : await res.arrayBuffer();
   const headers = new Headers(res.headers);
   headers.delete("location");
   return new Response(body, {
@@ -416,8 +418,8 @@ self.addEventListener("fetch", (event) => {
         }
         try {
           const networkRes = await fetchClean("/", 5000);
-          await cache.put("/", networkRes.clone());
-          await cache.put("/index.html", networkRes.clone());
+          await cache.put("/", networkRes.clone()).catch(() => {});
+          await cache.put("/index.html", networkRes.clone()).catch(() => {});
           return networkRes;
         } catch {
           const anyCached =
@@ -450,7 +452,7 @@ self.addEventListener("fetch", (event) => {
           const networkRes = await fetch(req);
           if (networkRes && networkRes.ok) {
             const cleaned = await cleanResponse(networkRes);
-            await pdfjsCache.put(url.pathname, cleaned.clone());
+            await pdfjsCache.put(url.pathname, cleaned.clone()).catch(() => {});
             return cleaned;
           }
           return networkRes;
@@ -476,7 +478,7 @@ self.addEventListener("fetch", (event) => {
           if (networkRes && networkRes.ok) {
             const cleaned = await cleanResponse(networkRes);
             const cache = await caches.open(CACHE_NAME);
-            await cache.put(url.pathname, cleaned.clone());
+            await cache.put(url.pathname, cleaned.clone()).catch(() => {});
             return cleaned;
           }
           return networkRes;
@@ -498,13 +500,16 @@ self.addEventListener("fetch", (event) => {
           .then(async (res) => {
             if (res && res.ok) {
               const cleaned = await cleanResponse(res);
-              await cache.put(url.pathname, cleaned.clone());
+              await cache.put(url.pathname, cleaned.clone()).catch(() => {});
               return cleaned;
             }
             return res;
           })
           .catch(() => null);
-        if (cached) return cleanResponse(cached);
+        if (cached) {
+          event.waitUntil(fetchPromise);
+          return cleanResponse(cached);
+        }
         return (await fetchPromise) || new Response("", { status: 404 });
       })()
     );
@@ -527,7 +532,7 @@ self.addEventListener("fetch", (event) => {
           const res = await fetch(req, { signal: controller.signal });
           clearTimeout(timer);
           if (res && (res.ok || res.type === "opaque")) {
-            cache.put(req, res.clone());
+            cache.put(req, res.clone()).catch(() => {});
           }
           return res;
         } catch {

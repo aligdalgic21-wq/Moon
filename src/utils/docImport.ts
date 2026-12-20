@@ -31,11 +31,11 @@ function decodeXmlEntities(raw: string): string {
       if (entity === "nbsp") return " ";
       if (entity.startsWith("#x") || entity.startsWith("#X")) {
         const cp = parseInt(entity.slice(2), 16);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
       }
       if (entity.startsWith("#")) {
         const cp = parseInt(entity.slice(1), 10);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
       }
       return "";
     }
@@ -53,7 +53,8 @@ function isSafeUrl(url: string): boolean {
 
 function isSafeImageDataUrl(src: string): boolean {
   const trimmed = src.trim().toLowerCase();
-  return /^data:image\/(png|jpeg|jpg|gif|webp);base64,/.test(trimmed);
+  // Full match on the base64 alphabet so the value can never break out of the src="..." attribute.
+  return /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]*$/.test(trimmed);
 }
 
 function sanitizeColorHex(raw: string | undefined): string | null {
@@ -158,7 +159,7 @@ export function sanitizeMoonDocHtml(rawHtml: string): string {
         const src = el.getAttribute("src") || "";
         if (!isSafeImageDataUrl(src)) return "";
         const alt = escapeHtml(el.getAttribute("alt") || "Imported image");
-        return `<img src="${src}" alt="${alt}" style="max-width:100%;border-radius:8px;border:1px solid #e6dede;margin:8px 0;"/>`;
+        return `<img src="${escapeHtml(src.trim())}" alt="${alt}" style="max-width:100%;border-radius:8px;border:1px solid #e6dede;margin:8px 0;"/>`;
       }
 
       if (tag === "a") {
@@ -248,19 +249,26 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   copy.set(compressed);
   // Write and read concurrently so large streams (>64 KB) never hit backpressure deadlock.
   const writePromise = writer.write(copy).then(() => writer.close());
+  // Attach a no-op rejection handler upfront so stream errors never emit unhandledrejection.
+  void writePromise.catch(() => {});
 
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
     }
+    await writePromise;
+  } catch (err) {
+    void writePromise.catch(() => {});
+    throw err;
   }
-  await writePromise;
   const merged = new Uint8Array(total);
   let pos = 0;
   for (const chunk of chunks) {
@@ -270,11 +278,16 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   return merged;
 }
 
+function normalizeZipPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^(?:\.\/)+/, "");
+}
+
 function indexZipEntries(bytes: Uint8Array): Map<string, ZipEntryMeta> {
   const entries = new Map<string, ZipEntryMeta>();
   // Locate End of Central Directory (EOCD) signature 0x06054b50 from tail
   const minOffset = Math.max(0, bytes.length - 65557);
   let eocdPos = -1;
+  let fallbackPos = -1;
   for (let i = bytes.length - 22; i >= minOffset; i--) {
     if (
       bytes[i] === 0x50 &&
@@ -282,10 +295,15 @@ function indexZipEntries(bytes: Uint8Array): Map<string, ZipEntryMeta> {
       bytes[i + 2] === 0x05 &&
       bytes[i + 3] === 0x06
     ) {
-      eocdPos = i;
-      break;
+      const commentLen = readU16LE(bytes, i + 20);
+      if (i + 22 + commentLen === bytes.length) {
+        eocdPos = i;
+        break;
+      }
+      if (fallbackPos < 0) fallbackPos = i;
     }
   }
+  if (eocdPos < 0) eocdPos = fallbackPos;
   if (eocdPos < 0) {
     throw new Error("Invalid document archive (missing ZIP central directory).");
   }
@@ -303,7 +321,9 @@ function indexZipEntries(bytes: Uint8Array): Map<string, ZipEntryMeta> {
     const extraLen = readU16LE(bytes, cursor + 30);
     const commentLen = readU16LE(bytes, cursor + 32);
     const localHeaderOffset = readU32LE(bytes, cursor + 42);
-    const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    const name = normalizeZipPath(
+      decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen))
+    );
 
     entries.set(name, {
       name,
@@ -316,12 +336,38 @@ function indexZipEntries(bytes: Uint8Array): Map<string, ZipEntryMeta> {
   return entries;
 }
 
+function lookupZipEntry(
+  entries: Map<string, ZipEntryMeta>,
+  rawName: string
+): ZipEntryMeta | undefined {
+  const tryMatch = (candidate: string): ZipEntryMeta | undefined => {
+    const exact = entries.get(candidate);
+    if (exact) return exact;
+    const lower = candidate.toLowerCase();
+    for (const [k, v] of entries) {
+      if (k.toLowerCase() === lower) return v;
+    }
+    return undefined;
+  };
+  const norm = normalizeZipPath(rawName);
+  const direct = tryMatch(norm);
+  if (direct) return direct;
+  if (norm.includes("%")) {
+    try {
+      return tryMatch(normalizeZipPath(decodeURIComponent(norm)));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 async function readZipEntry(
   bytes: Uint8Array,
   entries: Map<string, ZipEntryMeta>,
   name: string
 ): Promise<Uint8Array | null> {
-  const meta = entries.get(name);
+  const meta = lookupZipEntry(entries, name);
   if (!meta) return null;
   const off = meta.localHeaderOffset;
   if (off + 30 > bytes.length || readU32LE(bytes, off) !== 0x04034b50) {
@@ -364,7 +410,7 @@ function parseXml(xml: string): XmlNode {
   const root: XmlNode = { tag: "#root", attrs: {}, children: [] };
   const stack: XmlNode[] = [root];
   const tokenRegex =
-    /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Z][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)([^>]*?)(\/?)>|([^<]+)/g;
+    /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Z][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>|([^<]+)/g;
 
   let m: RegExpExecArray | null;
   while ((m = tokenRegex.exec(xml)) !== null) {
@@ -436,6 +482,22 @@ function inferImageMime(path: string): string | null {
   if (lower.endsWith(".gif")) return "image/gif";
   if (lower.endsWith(".webp")) return "image/webp";
   return null;
+}
+
+function resolveDocxTargetPath(target: string): string {
+  const cleanTarget = target.replace(/\\/g, "/").trim();
+  const isRootRelative = cleanTarget.startsWith("/");
+  const baseParts = isRootRelative ? [] : ["word"];
+  const targetSegs = (isRootRelative ? cleanTarget.replace(/^\/+/, "") : cleanTarget).split("/");
+  for (const seg of targetSegs) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      baseParts.pop();
+    } else {
+      baseParts.push(seg);
+    }
+  }
+  return baseParts.join("/");
 }
 
 async function importDocxBytes(
@@ -513,8 +575,12 @@ async function importDocxBytes(
     if (imageDataUrlCache.has(rId)) return imageDataUrlCache.get(rId)!;
     const rel = relsMap.get(rId);
     if (!rel) return null;
-    const normTarget = rel.target.replace(/^\/+/, "");
-    const zipPath = normTarget.startsWith("word/") ? normTarget : `word/${normTarget}`;
+    const resolvedPath = resolveDocxTargetPath(rel.target);
+    const normTarget = normalizeZipPath(rel.target);
+    const zipPath =
+      lookupZipEntry(entries, resolvedPath) || !normTarget.startsWith("word/")
+        ? resolvedPath
+        : normTarget;
     const mime = inferImageMime(zipPath);
     if (!mime) return null;
     const imgBytes = await readZipEntry(bytes, entries, zipPath);
@@ -684,10 +750,11 @@ async function importDocxBytes(
         : "";
 
     const numPr = pPr ? findChild(pPr, "w:numpr") : undefined;
+    const numId = numPr ? findChild(numPr, "w:numid")?.attrs["w:val"] || "" : "";
     const inner = await renderParagraphInner(ch);
 
-    if (numPr) {
-      const numId = findChild(numPr, "w:numid")?.attrs["w:val"] || "";
+    if (numPr && numId !== "0") {
+      if (!inner.trim()) continue;
       const listTag: "ul" | "ol" = numIdToOrdered.get(numId) ? "ol" : "ul";
       if (openListTag && openListTag !== listTag) {
         closeList();
@@ -696,9 +763,7 @@ async function importDocxBytes(
         blocks.push(`<${listTag}>`);
         openListTag = listTag;
       }
-      if (inner.trim()) {
-        blocks.push(`<li>${inner}</li>`);
-      }
+      blocks.push(`<li>${inner}</li>`);
       continue;
     }
 
@@ -867,23 +932,44 @@ async function importOdtBytes(
 
 /* ==================== MARKDOWN (.md) IMPORTER ==================== */
 
-function renderMarkdownInline(text: string): string {
-  let s = escapeHtml(text);
-  // Inline code
-  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-  // Bold + italic
+function applyMarkdownEmphasis(text: string): string {
+  let s = text;
   s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^a-zA-Z0-9])__([^_]+)__(?![a-zA-Z0-9])/g, "$1<strong>$2</strong>");
   s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  s = s.replace(/_([^_]+)_/g, "<em>$1</em>");
+  s = s.replace(/(^|[^a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])/g, "$1<em>$2</em>");
   s = s.replace(/~~([^~]+)~~/g, "<s>$1</s>");
-  // Links [label](url)
+  return s;
+}
+
+function renderMarkdownInline(text: string): string {
+  let s = escapeHtml(text);
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\uE000${idx}\uE001`;
+  };
+
+  // Protect inline code spans before emphasis/links so *, _, ~~, and [] inside code stay intact
+  s = s.replace(/`([^`]+)`/g, (_, code: string) => stash(`<code>${code}</code>`));
+
+  // Process links before emphasis so underscores/asterisks inside URLs are never corrupted
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label: string, url: string) => {
     const cleanUrl = decodeXmlEntities(url.trim());
-    if (!isSafeUrl(cleanUrl)) return label;
-    return `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const formattedLabel = applyMarkdownEmphasis(label);
+    if (!isSafeUrl(cleanUrl)) return stash(formattedLabel);
+    return stash(
+      `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer">${formattedLabel}</a>`
+    );
   });
+
+  s = applyMarkdownEmphasis(s);
+
+  for (let idx = tokens.length - 1; idx >= 0; idx--) {
+    s = s.replace(`\uE000${idx}\uE001`, () => tokens[idx]);
+  }
   return s;
 }
 
@@ -1167,9 +1253,15 @@ export function rtfToMoonDocHtml(rtf: string): string {
             top.underline = false;
           } else if (word === "u" && param !== undefined) {
             const cp = param < 0 ? param + 65536 : param;
-            appendStyled(String.fromCodePoint(cp));
-            // Skip fallback ANSI character right after \uN
-            if (rtf[i] === "?") i++;
+            if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) {
+              appendStyled(String.fromCodePoint(cp));
+            }
+            // Skip fallback ANSI character right after \uN (either a literal char like "?" or a \'hh escape)
+            if (rtf[i] === "\\" && rtf[i + 1] === "'" && /^[0-9a-fA-F]{2}$/.test(rtf.slice(i + 2, i + 4))) {
+              i += 4;
+            } else if (rtf[i] === "?") {
+              i++;
+            }
           }
         }
         continue;
@@ -1218,13 +1310,14 @@ async function importPdfToMoonDocHtml(
   const task = pdfjsLib.getDocument(
     buildPdfDocumentOptions(bytes) as Parameters<typeof pdfjsLib.getDocument>[0]
   );
+  const blocks: string[] = [];
+  try {
   const doc = await task.promise;
   const maxPages = Math.min(doc.numPages, 80);
   if (doc.numPages > maxPages) {
     warnings.push(`Imported first ${maxPages} of ${doc.numPages} pages for smooth editing.`);
   }
 
-  const blocks: string[] = [];
   for (let p = 1; p <= maxPages; p++) {
     const page = await doc.getPage(p);
     const content = await page.getTextContent();
@@ -1306,8 +1399,9 @@ async function importPdfToMoonDocHtml(
       // ignore
     }
   }
-
-  await task.destroy().catch(() => {});
+  } finally {
+    await task.destroy().catch(() => {});
+  }
 
   if (blocks.length === 0) {
     warnings.push("This PDF appears to be scanned images without selectable text.");

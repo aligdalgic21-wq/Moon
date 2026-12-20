@@ -229,8 +229,11 @@ export function extractRequestedPackages(source: string): RequestedLatexPackage[
       }
     }
 
-    if (/\\begin\{(verbatim|lstlisting|minted|comment)\}/.test(line)) {
-      inVerbatim = true;
+    const verbBegin = /\\begin\{(verbatim|lstlisting|minted|comment)\}/.exec(line);
+    if (verbBegin) {
+      // Only enter verbatim mode if the environment is not closed on the same line
+      const restOfLine = line.slice(verbBegin.index + verbBegin[0].length);
+      inVerbatim = !/\\end\{(verbatim|lstlisting|minted|comment)\}/.test(restOfLine);
       continue;
     }
     if (inVerbatim) {
@@ -378,6 +381,7 @@ async function persistPackageToDb(payload: CtanPackagePayload): Promise<void> {
       tx.objectStore(STORE_NAME).put(payload, payload.name.toLowerCase());
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -396,6 +400,7 @@ export async function removeCachedLatexPackage(name: string): Promise<void> {
       tx.objectStore(STORE_NAME).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -413,6 +418,7 @@ export async function clearAllCachedLatexPackages(): Promise<void> {
       tx.objectStore(STORE_NAME).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }

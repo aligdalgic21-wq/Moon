@@ -100,7 +100,7 @@ import {
   type ManualToolId,
 } from "./components/WorkspaceManualModal";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
-import { I18nProvider, translateMessage } from "./i18n";
+import { I18nProvider, isSupportedLanguage, translateMessage } from "./i18n";
 
 const MoonPdfEditor = lazy(() =>
   import("./components/MoonPdfEditor").then((m) => ({ default: m.MoonPdfEditor }))
@@ -168,11 +168,14 @@ export function App() {
   }, [settings]);
 
   // Sync timer countdown when duration settings change while paused
+  // (timerRunning is read via ref so pausing does not reset the remaining time)
+  const timerRunningRef = React.useRef(timerRunning);
+  timerRunningRef.current = timerRunning;
   useEffect(() => {
-    if (!timerRunning) {
+    if (!timerRunningRef.current) {
       setTimerSeconds(timerDurationsSeconds[timerMode]);
     }
-  }, [timerDurationsSeconds, timerMode, timerRunning]);
+  }, [timerDurationsSeconds, timerMode]);
 
   // Sync browser Back/Forward with direct legal page URLs (/privacy, /terms, /legal, /licenses)
   useEffect(() => {
@@ -252,16 +255,16 @@ export function App() {
   useEffect(() => {
     if (!timerRunning) return;
     const id = setInterval(() => {
-      setTimerSeconds((s) => {
-        if (s <= 1) {
-          setTimerRunning(false);
-          return 0;
-        }
-        return s - 1;
-      });
+      setTimerSeconds((s) => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => clearInterval(id);
   }, [timerRunning]);
+
+  useEffect(() => {
+    if (timerRunning && timerSeconds <= 0) {
+      setTimerRunning(false);
+    }
+  }, [timerRunning, timerSeconds]);
 
   // Global keyboard shortcuts (Ctrl+K, Ctrl+., Ctrl+,)
   useEffect(() => {
@@ -278,10 +281,10 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         const target = e.target as HTMLElement | null;
         const isEditable =
-          target &&
+          target instanceof Element &&
           (target.tagName === "INPUT" ||
             target.tagName === "TEXTAREA" ||
-            target.isContentEditable ||
+            (target as HTMLElement).isContentEditable ||
             Boolean(target.closest("[contenteditable='true'], .moon-doc-canvas")));
         if (!isEditable) {
           e.preventDefault();
@@ -544,7 +547,7 @@ export function App() {
       setFiles((prev) => [newFile, ...prev]);
       setActiveFileIdByKind((prev) => ({ ...prev, pdf: newFile.id }));
       setActiveApp("pdf");
-      void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes });
+      void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes }).catch(() => {});
     },
     [settings.pdfDefaultWatermark]
   );
@@ -725,16 +728,18 @@ export function App() {
         setActiveApp("pdf");
 
         // Pre-render Page 1 dashboard thumbnail & true page count in background
-        void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes }).then((thumb) => {
-          if (thumb?.numPages) {
-            const pagesLabel = `${thumb.numPages} page${thumb.numPages === 1 ? "" : "s"}`;
-            setFiles((prev) =>
-              prev.map((f) =>
-                f.id === fileId && f.summary === "Imported PDF" ? { ...f, summary: pagesLabel } : f
-              )
-            );
-          }
-        });
+        void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes })
+          .then((thumb) => {
+            if (thumb?.numPages) {
+              const pagesLabel = `${thumb.numPages} page${thumb.numPages === 1 ? "" : "s"}`;
+              setFiles((prev) =>
+                prev.map((f) =>
+                  f.id === fileId && f.summary === "Imported PDF" ? { ...f, summary: pagesLabel } : f
+                )
+              );
+            }
+          })
+          .catch(() => {});
         return { ok: true };
       } catch (err) {
         console.error("Failed to import local PDF:", err);
@@ -772,58 +777,70 @@ export function App() {
     setFiles((prev) => [newPdf, ...prev]);
     setActiveFileIdByKind((prev) => ({ ...prev, pdf: newPdf.id }));
     setActiveApp("pdf");
-    void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: pdfBytes });
+    void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: pdfBytes }).catch(() => {});
   }, []);
 
   const handleDeleteFile = useCallback((id: string) => {
     const target = latestFilesRef.current.find((f) => f.id === id);
-    const blobKey =
-      target?.kind === "pdf" && target.data && typeof target.data === "object"
-        ? (target.data as MoonPdfData).blobKey
-        : undefined;
-    void deletePdfBinary(id);
-    if (blobKey && blobKey !== id) {
-      void deletePdfBinary(blobKey);
+    if (target?.kind === "pdf") {
+      const blobKey =
+        target.data && typeof target.data === "object"
+          ? (target.data as MoonPdfData).blobKey
+          : undefined;
+      const isKeyShared = (key: string) =>
+        latestFilesRef.current.some(
+          (f) =>
+            f.id !== id &&
+            f.kind === "pdf" &&
+            (((f.data as MoonPdfData | null)?.blobKey || f.id) === key || f.id === key)
+        );
+      if (!isKeyShared(id)) {
+        void deletePdfBinary(id);
+      }
+      if (blobKey && blobKey !== id && !isKeyShared(blobKey)) {
+        void deletePdfBinary(blobKey);
+      }
     }
     setFiles((prev) => prev.filter((f) => f.id !== id));
   }, []);
 
-  const handleDuplicateFile = useCallback((id: string) => {
-    setFiles((prev) => {
-      const target = prev.find((f) => f.id === id);
-      if (!target) return prev;
+  const handleDuplicateFile = useCallback(async (id: string) => {
+    const target = latestFilesRef.current.find((f) => f.id === id);
+    if (!target) return;
+    try {
       const newId = uid("file");
       const clonedData = structuredClone(target.data);
-      if (target.kind === "pdf") {
+      if (target.kind === "pdf" && clonedData && typeof clonedData === "object") {
         const srcPdf = target.data as MoonPdfData;
         const srcKey = srcPdf.blobKey || target.id;
         (clonedData as MoonPdfData).blobKey = newId;
-        void loadPdfBinary(srcKey).then((bytes) => {
-          if (bytes && bytes.byteLength > 0) {
-            void savePdfBinary(newId, bytes);
-          } else if (srcPdf.pdfBase64) {
-            try {
-              const fallbackBytes = base64ToUint8(srcPdf.pdfBase64);
-              if (fallbackBytes.byteLength > 0) {
-                void savePdfBinary(newId, fallbackBytes);
-              }
-            } catch {
-              // ignore invalid base64
-            }
+        let bytes = await loadPdfBinary(srcKey);
+        if ((!bytes || bytes.byteLength === 0) && srcPdf.pdfBase64) {
+          try {
+            bytes = base64ToUint8(srcPdf.pdfBase64);
+          } catch {
+            bytes = null;
           }
-        });
+        }
+        if (bytes && bytes.byteLength > 0) {
+          await savePdfBinary(newId, bytes);
+        }
       }
+      const now = Date.now();
       const copy: WorkspaceFile = {
-        ...structuredClone(target),
+        ...target,
+        tags: target.tags ? [...target.tags] : undefined,
         id: newId,
         data: clonedData,
         name: `${target.name} (Copy)`,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
         pinned: false,
       };
-      return [copy, ...prev];
-    });
+      setFiles((prev) => [copy, ...prev]);
+    } catch (err) {
+      console.error("Failed to duplicate file:", err);
+    }
   }, []);
 
   const handleTogglePin = useCallback((id: string) => {
@@ -831,41 +848,91 @@ export function App() {
   }, []);
 
   const handleImportBackup = useCallback(
-    (payload: {
+    async (payload: {
       files?: WorkspaceFile[];
       notes?: ScratchpadNote[];
       settings?: Partial<WorkspaceSettings>;
     }) => {
       if (payload.settings) {
-        setSettings((prev) => ({ ...prev, ...payload.settings }));
+        const sanitized = { ...payload.settings };
+        if (sanitized.language !== undefined && !isSupportedLanguage(sanitized.language)) {
+          delete sanitized.language;
+        }
+        setSettings((prev) => ({ ...prev, ...sanitized }));
       }
       if (payload.files) {
-        for (const f of payload.files) {
-          if (f.kind === "pdf" && f.data && typeof f.data === "object") {
-            const pdfData = f.data as MoonPdfData;
-            if (pdfData.pdfBase64) {
-              try {
-                const bytes = base64ToUint8(pdfData.pdfBase64);
-                if (bytes.byteLength > 0) {
-                  void savePdfBinary(pdfData.blobKey || f.id, bytes);
+        const allowedKinds = new Set<WorkspaceFileKind>(["pdf", "doc", "slide", "sheet", "latex"]);
+        const existingIds = new Set(latestFilesRef.current.map((f) => f.id));
+        const seenIncomingIds = new Set<string>();
+        const candidates = payload.files.filter((f) => {
+          if (
+            !f ||
+            typeof f !== "object" ||
+            typeof f.id !== "string" ||
+            typeof f.name !== "string" ||
+            !allowedKinds.has(f.kind) ||
+            existingIds.has(f.id) ||
+            seenIncomingIds.has(f.id)
+          ) {
+            return false;
+          }
+          seenIncomingIds.add(f.id);
+          return true;
+        });
+
+        const prepared = await Promise.all(
+          candidates.map(async (f) => {
+            if (f.kind === "pdf" && f.data && typeof f.data === "object") {
+              const pdfData = f.data as MoonPdfData;
+              if (pdfData.pdfBase64) {
+                try {
+                  const bytes = base64ToUint8(pdfData.pdfBase64);
+                  if (bytes.byteLength > 0) {
+                    const key = pdfData.blobKey || f.id;
+                    const saved = await savePdfBinary(key, bytes);
+                    if (saved && bytes.byteLength >= 400_000) {
+                      return {
+                        ...f,
+                        data: { ...pdfData, blobKey: key, byteLength: bytes.byteLength, pdfBase64: "" },
+                      };
+                    }
+                  }
+                } catch {
+                  // ignore invalid base64
                 }
-              } catch {
-                // ignore
               }
             }
-          }
+            return f;
+          })
+        );
+
+        if (prepared.length > 0) {
+          setFiles((prev) => {
+            const currentIds = new Set(prev.map((f) => f.id));
+            const uniqueIncoming = prepared.filter((f) => !currentIds.has(f.id));
+            return uniqueIncoming.length > 0 ? [...uniqueIncoming, ...prev] : prev;
+          });
         }
-        setFiles((prev) => {
-          const existingIds = new Set(prev.map((f) => f.id));
-          const incoming = payload.files!.filter((f) => !existingIds.has(f.id));
-          return [...incoming, ...prev];
-        });
       }
       if (payload.notes) {
         setNotes((prev) => {
           const existingIds = new Set(prev.map((n) => n.id));
-          const incoming = payload.notes!.filter((n) => !existingIds.has(n.id));
-          return [...incoming, ...prev];
+          const seenNoteIds = new Set<string>();
+          const incoming = payload.notes!.filter((n) => {
+            if (
+              !n ||
+              typeof n !== "object" ||
+              typeof n.id !== "string" ||
+              typeof n.text !== "string" ||
+              existingIds.has(n.id) ||
+              seenNoteIds.has(n.id)
+            ) {
+              return false;
+            }
+            seenNoteIds.add(n.id);
+            return true;
+          });
+          return incoming.length > 0 ? [...incoming, ...prev] : prev;
         });
       }
     },
@@ -1138,9 +1205,11 @@ export function App() {
               onImportPdfFile={(file, subjectId) => void handleImportPdfFile(file, subjectId)}
               onOpenCombineModal={(subjectId) => {
                 if (!activePdfFile) {
-                  void handleCreateFromTemplate("pdf", undefined, subjectId).then(() => {
-                    setPdfTriggerAction("merge");
-                  });
+                  void handleCreateFromTemplate("pdf", undefined, subjectId)
+                    .then(() => {
+                      setPdfTriggerAction("merge");
+                    })
+                    .catch(() => {});
                 } else {
                   setActiveApp("pdf");
                   setPdfTriggerAction("merge");
@@ -1183,6 +1252,7 @@ export function App() {
 
           {activeApp === "pdf" && (
             <WorkspaceErrorBoundary
+              key={activePdfFile?.id || "default-pdf"}
               label="MoonPDF"
               onReset={() => setActiveApp("home")}
             >
@@ -1237,7 +1307,11 @@ export function App() {
           )}
 
           {activeApp === "doc" && activeDocFile && (
-            <WorkspaceErrorBoundary label="MoonDoc" onReset={() => setActiveApp("suite")}>
+            <WorkspaceErrorBoundary
+              key={activeDocFile.id}
+              label="MoonDoc"
+              onReset={() => setActiveApp("suite")}
+            >
               <MoonDocEditor
                 key={activeDocFile.id}
                 fileName={activeDocFile.name}
@@ -1254,7 +1328,11 @@ export function App() {
           )}
 
           {activeApp === "slide" && activeSlideFile && (
-            <WorkspaceErrorBoundary label="MoonSlide" onReset={() => setActiveApp("suite")}>
+            <WorkspaceErrorBoundary
+              key={activeSlideFile.id}
+              label="MoonSlide"
+              onReset={() => setActiveApp("suite")}
+            >
               <MoonSlideEditor
                 key={activeSlideFile.id}
                 fileName={activeSlideFile.name}
@@ -1270,7 +1348,11 @@ export function App() {
           )}
 
           {activeApp === "sheet" && activeSheetFile && (
-            <WorkspaceErrorBoundary label="MoonSheet" onReset={() => setActiveApp("suite")}>
+            <WorkspaceErrorBoundary
+              key={activeSheetFile.id}
+              label="MoonSheet"
+              onReset={() => setActiveApp("suite")}
+            >
               <MoonSheetEditor
                 key={activeSheetFile.id}
                 fileName={activeSheetFile.name}
@@ -1286,7 +1368,11 @@ export function App() {
           )}
 
           {activeApp === "latex" && activeLatexFile && (
-            <WorkspaceErrorBoundary label="MoonLaTeX" onReset={() => setActiveApp("suite")}>
+            <WorkspaceErrorBoundary
+              key={activeLatexFile.id}
+              label="MoonLaTeX"
+              onReset={() => setActiveApp("suite")}
+            >
               <MoonLatexEditor
                 key={activeLatexFile.id}
                 fileName={activeLatexFile.name}
@@ -1371,7 +1457,12 @@ export function App() {
           short: settings.shortBreakMinutes,
           long: settings.longBreakMinutes,
         }}
-        onToggleTimer={() => setTimerRunning((r) => !r)}
+        onToggleTimer={() => {
+          if (!timerRunning && timerSeconds <= 0) {
+            setTimerSeconds(timerDurationsSeconds[timerMode]);
+          }
+          setTimerRunning((r) => !r);
+        }}
         onResetTimer={() => {
           setTimerRunning(false);
           setTimerSeconds(timerDurationsSeconds[timerMode]);

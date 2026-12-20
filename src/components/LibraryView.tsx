@@ -109,11 +109,13 @@ function usePdfCoverThumb(file: WorkspaceFile): PdfCoverThumb | null {
       pdfBase64,
       byteLength,
       firstSpec,
-    }).then((result) => {
-      if (!cancelled && result) {
-        setCover(result);
-      }
-    });
+    })
+      .then((result) => {
+        if (!cancelled && result) {
+          setCover(result);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -382,10 +384,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       doc: files.filter((f) => f.kind === "doc").length,
       slide: files.filter((f) => f.kind === "slide").length,
       sheet: files.filter((f) => f.kind === "sheet").length,
+      latex: files.filter((f) => f.kind === "latex").length,
     }),
     [files]
   );
-  const totalSuiteFiles = suiteCounts.doc + suiteCounts.slide + suiteCounts.sheet;
+  const totalSuiteFiles = suiteCounts.doc + suiteCounts.slide + suiteCounts.sheet + suiteCounts.latex;
 
   const subjectMap = useMemo(() => {
     const map = new Map<string, WorkspaceSubject>();
@@ -428,16 +431,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       );
     }
 
+    if (filter.type === "recent") {
+      list.sort((a, b) => b.updatedAt - a.updatedAt);
+      list = list.slice(0, 15);
+      if (sortBy === "name") {
+        list.sort((a, b) => a.name.localeCompare(b.name));
+      }
+      return list;
+    }
+
     list.sort((a, b) => {
-      if (filter.type === "recent") return b.updatedAt - a.updatedAt;
       if (sortBy === "name") return a.name.localeCompare(b.name);
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
       return b.updatedAt - a.updatedAt;
     });
 
-    if (filter.type === "recent") {
-      return list.slice(0, 15);
-    }
     return list;
   }, [pdfNotes, filter, search, sortBy, subjectMap, subjects]);
 
@@ -667,7 +675,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <input
         ref={importInputRef}
         type="file"
-        accept="application/pdf"
+        accept="application/pdf,.pdf"
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) onImportPdfFile(f, activeSubjectId);
@@ -1437,9 +1445,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           ) : (
             /* Crisp List View */
-            <div className="overflow-hidden rounded-2xl border border-[#E2E6EE] bg-white shadow-2xs">
+            <div className="rounded-2xl border border-[#E2E6EE] bg-white shadow-2xs">
               {visibleNotes.map((file, idx) => {
                 const sub = file.subjectId ? subjectMap.get(file.subjectId) : undefined;
+                const moveOpen = moveMenuFileId === file.id;
+                const openUpward = idx >= visibleNotes.length - 2 && visibleNotes.length > 2;
                 return (
                   <div
                     key={file.id}
@@ -1449,7 +1459,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       e.dataTransfer.effectAllowed = "move";
                     }}
                     onClick={() => onOpenFile(file)}
-                    className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition hover:bg-[#F8FAFC] ${
+                    className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition hover:bg-[#F8FAFC] first:rounded-t-2xl last:rounded-b-2xl ${
                       idx > 0 ? "border-t border-[#F1F5F9]" : ""
                     }`}
                   >
@@ -1485,17 +1495,72 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           }`}
                         />
                       </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMoveMenuFileId((cur) => (cur === file.id ? null : file.id));
-                        }}
-                        title={t("library.moveToSubject")}
-                        className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                      >
-                        <FolderInput className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMoveMenuFileId((cur) => (cur === file.id ? null : file.id));
+                          }}
+                          title={t("library.moveToSubject")}
+                          className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                        >
+                          <FolderInput className="h-3.5 w-3.5" />
+                        </button>
+                        {moveOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`absolute right-0 z-30 w-48 rounded-xl border border-[#DCE1EA] bg-white p-1.5 shadow-xl ${
+                              openUpward ? "bottom-full mb-1.5" : "top-full mt-1.5"
+                            }`}
+                          >
+                            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                              {t("library.moveToSubject")}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onMoveFileToSubject(file.id, null);
+                                setMoveMenuFileId(null);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-medium hover:bg-[#F1F5F9] ${
+                                !file.subjectId ? "font-bold text-[#2563EB]" : "text-[#475569]"
+                              }`}
+                            >
+                              <span>{t("common.unfiled")}</span>
+                              {!file.subjectId && <Check className="h-3.5 w-3.5" />}
+                            </button>
+                            <div className="max-h-44 overflow-y-auto">
+                              {subjects.map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onMoveFileToSubject(file.id, s.id);
+                                    setMoveMenuFileId(null);
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-medium hover:bg-[#F1F5F9] ${
+                                    file.subjectId === s.id
+                                      ? "font-bold text-[#1D4ED8]"
+                                      : "text-[#334155]"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span
+                                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                      style={{ backgroundColor: s.color }}
+                                    />
+                                    <span className="truncate">{s.name}</span>
+                                  </span>
+                                  {file.subjectId === s.id && (
+                                    <Check className="h-3.5 w-3.5 shrink-0" />
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={(e) => {

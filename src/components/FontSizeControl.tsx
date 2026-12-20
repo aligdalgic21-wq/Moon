@@ -20,6 +20,7 @@ export const FontSizeControl: React.FC<FontSizeControlProps> = ({
   const [draft, setDraft] = useState(String(value));
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const skipBlurCommitRef = useRef(false);
 
   useEffect(() => {
     setDraft(String(value));
@@ -75,14 +76,27 @@ export const FontSizeControl: React.FC<FontSizeControlProps> = ({
           aria-label="Font size (6 to 100)"
           title="Type any size from 6 to 100 and press Enter"
           value={draft}
+          onFocus={() => {
+            skipBlurCommitRef.current = false;
+          }}
           onChange={(e) => {
+            skipBlurCommitRef.current = false;
             const onlyDigits = e.target.value.replace(/[^\d]/g, "").slice(0, 3);
             setDraft(onlyDigits);
           }}
-          onBlur={() => commit(draft)}
+          onBlur={() => {
+            if (skipBlurCommitRef.current) {
+              skipBlurCommitRef.current = false;
+              return;
+            }
+            if (draft !== String(value)) {
+              commit(draft);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
+              skipBlurCommitRef.current = true;
               commit(draft);
               setOpen(false);
             } else if (e.key === "ArrowUp") {
@@ -92,6 +106,7 @@ export const FontSizeControl: React.FC<FontSizeControlProps> = ({
               e.preventDefault();
               step(-1);
             } else if (e.key === "Escape") {
+              skipBlurCommitRef.current = true;
               setDraft(String(value));
               setOpen(false);
             }

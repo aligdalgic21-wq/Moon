@@ -604,7 +604,8 @@ async function importOdsBytes(
 
         if (formulaAttr) {
           const converted = convertOpenFormulaToSheetFormula(formulaAttr);
-          if (converted && !converted.includes("!") && !converted.includes(".")) {
+          // Unconverted bracketed refs (e.g. cross-sheet `[$Sheet2.A1]`) remain in brackets; decimals like `0.5` are fine
+          if (converted && !converted.includes("!") && !converted.includes("[")) {
             raw = converted;
           } else if (numVal !== undefined) {
             raw = numVal;

@@ -271,6 +271,14 @@ const INTERNAL_TEX_RX =
 
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
 
+async function cancelBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // ignore cancel failure
+  }
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
@@ -366,7 +374,13 @@ async function inflateRawBounded(
   const writer = stream.writable.getWriter();
   const copy = new Uint8Array(compressed.byteLength);
   copy.set(compressed);
-  const writePromise = writer.write(copy).then(() => writer.close());
+  let writeError: unknown = null;
+  const writePromise = writer
+    .write(copy)
+    .then(() => writer.close())
+    .catch((err) => {
+      writeError = err;
+    });
   const reader = stream.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -378,14 +392,16 @@ async function inflateRawBounded(
       total += value.byteLength;
       if (total > maxUncompressedBytes) {
         await reader.cancel();
-        void writePromise.catch(() => {});
+        await writePromise;
         return null;
       }
       chunks.push(value);
     }
     await writePromise;
+    if (writeError) return null;
   } catch {
-    void writePromise.catch(() => {});
+    await reader.cancel().catch(() => {});
+    await writePromise;
     return null;
   }
   const out = new Uint8Array(total);
@@ -460,6 +476,7 @@ async function readZipEntryText(
   const lhNameLen = view.getUint16(lh + 26, true);
   const lhExtraLen = view.getUint16(lh + 28, true);
   const dataStart = lh + 30 + lhNameLen + lhExtraLen;
+  if (dataStart > bytes.length) return null;
   const dataEnd = Math.min(bytes.length, dataStart + entry.compressedSize);
   const raw = bytes.subarray(dataStart, dataEnd);
 
@@ -529,9 +546,13 @@ function stripCommentsForSty(source: string, isDtx: boolean): string {
     }
     let outLine = line;
     for (let i = 0; i < line.length; i++) {
-      if (line[i] === "%" && (i === 0 || line[i - 1] !== "\\")) {
-        outLine = line.slice(0, i);
-        break;
+      if (line[i] === "%") {
+        let bs = 0;
+        for (let j = i - 1; j >= 0 && line[j] === "\\"; j--) bs++;
+        if (bs % 2 === 0) {
+          outLine = line.slice(0, i);
+          break;
+        }
       }
     }
     cleaned.push(outLine);
@@ -641,12 +662,12 @@ function parseStySource(rawSource: string, isDtx: boolean): ParsedStyArtifacts {
     if (clean[cursor] === "{") {
       const grp = readBalanced(clean, cursor);
       if (!grp) continue;
-      const nm = /^\\([a-zA-Z]+)$/.exec(grp.value.trim());
+      const nm = /^\\([a-zA-Z@]+)$/.exec(grp.value.trim());
       if (!nm) continue;
       cmdName = nm[1];
       cursor = grp.nextPos;
     } else if (clean[cursor] === "\\") {
-      const nm = /^\\([a-zA-Z]+)/.exec(clean.slice(cursor));
+      const nm = /^\\([a-zA-Z@]+)/.exec(clean.slice(cursor));
       if (!nm) continue;
       cmdName = nm[1];
       cursor += nm[0].length;
@@ -878,8 +899,14 @@ async function fetchCtanPkgJson(key: string): Promise<CtanLookupResult> {
     const res = await fetchWithTimeout(url, {
       headers: { Accept: "application/json" },
     });
-    if (res.status === 404) return { kind: "not_found" };
-    if (!res.ok) return { kind: "error", message: `CTAN returned HTTP ${res.status}` };
+    if (res.status === 404) {
+      await cancelBody(res);
+      return { kind: "not_found" };
+    }
+    if (!res.ok) {
+      await cancelBody(res);
+      return { kind: "error", message: `CTAN returned HTTP ${res.status}` };
+    }
     const bytes = await readResponseBytesBounded(res, 256 * 1024);
     if (!bytes) return { kind: "error", message: "CTAN metadata payload too large" };
     const parsed = JSON.parse(textDecoder.decode(bytes)) as CtanPkgJson;
@@ -923,7 +950,12 @@ async function resolveCtanMetadata(requestedName: string): Promise<CtanLookupRes
       headers: { Accept: "application/json" },
     });
     if (!res.ok) {
-      return lastError ? { kind: "error", message: lastError } : { kind: "not_found" };
+      await cancelBody(res);
+      return lastError
+        ? { kind: "error", message: lastError }
+        : res.status === 404
+        ? { kind: "not_found" }
+        : { kind: "error", message: `CTAN search returned HTTP ${res.status}` };
     }
     const bytes = await readResponseBytesBounded(res, 128 * 1024);
     if (!bytes) {
@@ -946,9 +978,10 @@ async function resolveCtanMetadata(requestedName: string): Promise<CtanLookupRes
       if (exactSlug || mentionsSty) {
         const metaRes = await fetchCtanPkgJson(slug);
         if (metaRes.kind === "ok") return metaRes;
+        if (metaRes.kind === "error") lastError = metaRes.message;
       }
     }
-    return { kind: "not_found" };
+    return lastError ? { kind: "error", message: lastError } : { kind: "not_found" };
   } catch (err) {
     return {
       kind: "error",
@@ -969,14 +1002,13 @@ interface DownloadedStyResult {
 async function tryFetchTextFile(url: string): Promise<{ text: string; bytes: number } | null> {
   try {
     const res = await fetchWithTimeout(url, { headers: { Accept: "text/plain, */*" } });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await cancelBody(res);
+      return null;
+    }
     const ctype = (res.headers.get("content-type") || "").toLowerCase();
     if (ctype.includes("text/html")) {
-      try {
-        await res.body?.cancel();
-      } catch {
-        // ignore
-      }
+      await cancelBody(res);
       return null;
     }
     const bytes = await readResponseBytesBounded(res, MAX_STY_BYTES);
@@ -996,7 +1028,10 @@ async function tryExtractFromZip(
 ): Promise<DownloadedStyResult | null> {
   try {
     const res = await fetchWithTimeout(zipUrl);
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await cancelBody(res);
+      return null;
+    }
     const zipBytes = await readResponseBytesBounded(res, MAX_ZIP_BYTES);
     if (!zipBytes || zipBytes.byteLength < 22) return null;
 
@@ -1051,7 +1086,12 @@ async function downloadPackageSource(
   meta: CtanPkgJson
 ): Promise<DownloadedStyResult | null> {
   const ctanId = meta.id || requestedName;
-  const ctanPath = (meta.ctan?.path || "").replace(/\/+$/, "");
+  const rawCtanPath = (meta.ctan?.path || "").replace(/\/+$/, "");
+  const ctanPath = rawCtanPath
+    ? rawCtanPath.startsWith("/")
+      ? rawCtanPath
+      : `/${rawCtanPath}`
+    : "";
 
   // Strategy 1: Direct .sty file on mirrors.ctan.org (no /tex-archive prefix)
   if (ctanPath) {
@@ -1163,7 +1203,11 @@ export async function handleLatexPackageRequest(
   const url = new URL(request.url);
   let rawName = url.searchParams.get("name")?.trim() || "";
   if (!rawName && url.pathname.startsWith("/api/latex/packages/")) {
-    rawName = decodeURIComponent(url.pathname.slice("/api/latex/packages/".length)).trim();
+    try {
+      rawName = decodeURIComponent(url.pathname.slice("/api/latex/packages/".length)).trim();
+    } catch {
+      rawName = "";
+    }
   }
   rawName = rawName.replace(/\.sty$/i, "");
 
@@ -1186,7 +1230,11 @@ export async function handleLatexPackageRequest(
       if (cached) {
         const headers = new Headers(cached.headers);
         headers.set("X-Moon-Package-Cache", "HIT");
-        return new Response(request.method === "HEAD" ? null : cached.body, {
+        if (request.method === "HEAD") {
+          void cancelBody(cached);
+          return new Response(null, { status: cached.status, headers });
+        }
+        return new Response(cached.body, {
           status: cached.status,
           headers,
         });
@@ -1228,8 +1276,17 @@ export async function handleLatexPackageRequest(
         status: 404,
         headers: jsonHeaders("public, max-age=300", "MISS"),
       });
+      if (request.method === "HEAD") {
+        const headers = new Headers(nfRes.headers);
+        if (cache && ctx) {
+          ctx.waitUntil(cache.put(cacheKey, nfRes).catch(() => {}));
+        } else {
+          void cancelBody(nfRes);
+        }
+        return new Response(null, { status: nfRes.status, headers });
+      }
       if (cache && ctx) {
-        ctx.waitUntil(cache.put(cacheKey, nfRes.clone()));
+        ctx.waitUntil(cache.put(cacheKey, nfRes.clone()).catch(() => {}));
       }
       return nfRes;
     }
@@ -1301,10 +1358,18 @@ export async function handleLatexPackageRequest(
       }
     );
 
-    if (cache && ctx) {
-      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    if (request.method === "HEAD") {
+      const headers = new Headers(response.headers);
+      if (cache && ctx) {
+        ctx.waitUntil(cache.put(cacheKey, response).catch(() => {}));
+      } else {
+        void cancelBody(response);
+      }
+      return new Response(null, { status: response.status, headers });
     }
-
+    if (cache && ctx) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+    }
     return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to fetch package from CTAN";
@@ -1355,7 +1420,11 @@ export async function handleLatexSearchRequest(
     if (cached) {
       const headers = new Headers(cached.headers);
       headers.set("X-Moon-Package-Cache", "HIT");
-      return new Response(request.method === "HEAD" ? null : cached.body, {
+      if (request.method === "HEAD") {
+        void cancelBody(cached);
+        return new Response(null, { status: cached.status, headers });
+      }
+      return new Response(cached.body, {
         status: cached.status,
         headers,
       });
@@ -1366,6 +1435,8 @@ export async function handleLatexSearchRequest(
 
   try {
     const hitsMap = new Map<string, CtanSearchHit>();
+    let succeededTasks = 0;
+    let lastError: string | null = null;
 
     const tasks: Array<Promise<void>> = [];
 
@@ -1378,14 +1449,22 @@ export async function handleLatexSearchRequest(
             { headers: { Accept: "application/json" } },
             5000
           );
-          if (!res.ok) return;
+          if (!res.ok) {
+            await cancelBody(res);
+            lastError = `CTAN returned HTTP ${res.status}`;
+            return;
+          }
           const bytes = await readResponseBytesBounded(res, 256 * 1024);
-          if (!bytes) return;
+          if (!bytes) {
+            lastError = "CTAN package index response too large";
+            return;
+          }
           const list = JSON.parse(textDecoder.decode(bytes)) as Array<{
             key?: string;
             name?: string;
             caption?: string;
           }>;
+          succeededTasks++;
           if (!Array.isArray(list)) return;
           for (const item of list.slice(0, 14)) {
             if (!item.key) continue;
@@ -1395,7 +1474,9 @@ export async function handleLatexSearchRequest(
               caption: item.caption || "CTAN LaTeX package",
             });
           }
-        })().catch(() => {})
+        })().catch((err) => {
+          lastError = err instanceof Error ? err.message : "CTAN prefix lookup failed";
+        })
       );
     }
 
@@ -1407,10 +1488,18 @@ export async function handleLatexSearchRequest(
           { headers: { Accept: "application/json" } },
           5000
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          await cancelBody(res);
+          lastError = `CTAN search returned HTTP ${res.status}`;
+          return;
+        }
         const bytes = await readResponseBytesBounded(res, 128 * 1024);
-        if (!bytes) return;
+        if (!bytes) {
+          lastError = "CTAN search response too large";
+          return;
+        }
         const data = JSON.parse(textDecoder.decode(bytes)) as CtanSearchResponse;
+        succeededTasks++;
         for (const hit of data.hits ?? []) {
           if (!hit.path || !hit.path.startsWith("/pkg/")) continue;
           const key = hit.path.slice("/pkg/".length).trim();
@@ -1421,10 +1510,24 @@ export async function handleLatexSearchRequest(
             caption: (hit.text || "CTAN LaTeX package").replace(/\s+/g, " ").trim().slice(0, 140),
           });
         }
-      })().catch(() => {})
+      })().catch((err) => {
+        lastError = err instanceof Error ? err.message : "CTAN search failed";
+      })
     );
 
     await Promise.all(tasks);
+
+    if (succeededTasks === 0) {
+      return Response.json(
+        {
+          ok: false,
+          error: "search_failed",
+          message: lastError || "CTAN search failed",
+          hits: [],
+        },
+        { status: 502, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     const hits = Array.from(hitsMap.values())
       .sort((a, b) => {
@@ -1442,10 +1545,18 @@ export async function handleLatexSearchRequest(
       }
     );
 
-    if (cache && ctx) {
-      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    if (request.method === "HEAD") {
+      const headers = new Headers(response.headers);
+      if (cache && ctx) {
+        ctx.waitUntil(cache.put(cacheKey, response).catch(() => {}));
+      } else {
+        void cancelBody(response);
+      }
+      return new Response(null, { status: response.status, headers });
     }
-
+    if (cache && ctx) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+    }
     return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : "CTAN search failed";

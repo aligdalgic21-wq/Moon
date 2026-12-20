@@ -42,7 +42,7 @@ export function parseXml(xml: string): XmlNode {
   const root: XmlNode = { tag: "#root", local: "#root", attrs: {}, children: [] };
   const stack: XmlNode[] = [root];
   const tokenRegex =
-    /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Z][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)([^>]*?)(\/?)>|([^<]+)/g;
+    /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Z][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>|([^<]+)/g;
 
   let m: RegExpExecArray | null;
   while ((m = tokenRegex.exec(xml)) !== null) {
@@ -162,12 +162,12 @@ export function getAttr(node: XmlNode | undefined, ...names: string[]): string |
 /** Resolve a relative OOXML relationship target like "../media/image1.png" against a part path like "ppt/slides/slide1.xml". */
 export function resolveZipRelativePath(basePartPath: string, target: string): string {
   const cleanTarget = target.replace(/\\/g, "/").trim();
-  if (cleanTarget.startsWith("/")) {
-    return cleanTarget.replace(/^\/+/, "");
-  }
-  const baseParts = basePartPath.replace(/\\/g, "/").split("/");
-  baseParts.pop(); // remove filename
-  for (const seg of cleanTarget.split("/")) {
+  const isRootRelative = cleanTarget.startsWith("/");
+  const baseParts = isRootRelative
+    ? []
+    : basePartPath.replace(/\\/g, "/").split("/").slice(0, -1);
+  const targetSegs = (isRootRelative ? cleanTarget.replace(/^\/+/, "") : cleanTarget).split("/");
+  for (const seg of targetSegs) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       baseParts.pop();

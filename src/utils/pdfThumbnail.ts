@@ -180,31 +180,33 @@ export async function renderPdfFirstPageThumb(
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(vp.width));
       canvas.height = Math.max(1, Math.round(vp.height));
-      const ctx = canvas.getContext("2d", { alpha: false });
-      if (!ctx) return null;
-
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
-
-      const isBlank = isCanvasVisuallyBlank(canvas);
-      const dataUrl = isBlank ? "" : canvas.toDataURL("image/jpeg", 0.78);
-      const thumb: PdfCoverThumb = {
-        dataUrl,
-        width: canvas.width,
-        height: canvas.height,
-        isBlank,
-        versionKey,
-        numPages,
-      };
-      canvas.width = 0;
-      canvas.height = 0;
       try {
-        page.cleanup();
-      } catch {
-        // ignore
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) return null;
+
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
+
+        const isBlank = isCanvasVisuallyBlank(canvas);
+        const dataUrl = isBlank ? "" : canvas.toDataURL("image/jpeg", 0.78);
+        return {
+          dataUrl,
+          width: canvas.width,
+          height: canvas.height,
+          isBlank,
+          versionKey,
+          numPages,
+        };
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        try {
+          page.cleanup();
+        } catch {
+          // ignore
+        }
       }
-      return thumb;
     } catch {
       return null;
     } finally {
@@ -265,6 +267,8 @@ export async function ensurePdfCoverThumb(params: {
         await savePdfCoverThumb(blobKey, rendered);
       }
       return rendered;
+    } catch {
+      return null;
     } finally {
       inflightByCacheKey.delete(dedupeKey);
     }

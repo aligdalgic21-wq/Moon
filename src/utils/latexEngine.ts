@@ -1386,12 +1386,35 @@ function readBalancedBraces(src: string, openPos: number): { value: string; next
   return { value: src.slice(openPos + 1, i - 1), nextPos: i };
 }
 
+function isEscapedChar(line: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && line[k] === "\\"; k--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
 function stripLatexComments(source: string): string {
+  let inVerbatim = false;
   return source
     .split(/\r?\n/)
     .map((line) => {
+      if (inVerbatim) {
+        if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) {
+          inVerbatim = false;
+        }
+        return line;
+      }
+      const vb = /\\begin\{(verbatim|lstlisting|minted)\}/.exec(line);
+      if (vb) {
+        const rest = line.slice(vb.index + vb[0].length);
+        if (!/\\end\{(verbatim|lstlisting|minted)\}/.test(rest)) {
+          inVerbatim = true;
+        }
+        return line;
+      }
       for (let i = 0; i < line.length; i++) {
-        if (line[i] === "%" && (i === 0 || line[i - 1] !== "\\")) {
+        if (line[i] === "%" && !isEscapedChar(line, i)) {
           return line.slice(0, i);
         }
       }
@@ -1437,7 +1460,7 @@ function extractMacros(preamble: string): MacroDef[] {
       const cb = preamble.indexOf("]", cursor);
       if (cb > cursor) {
         const parsed = Number.parseInt(preamble.slice(cursor + 1, cb).trim(), 10);
-        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 4) argCount = parsed;
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 9) argCount = parsed;
         cursor = cb + 1;
         while (cursor < preamble.length && /\s/.test(preamble[cursor])) cursor++;
         if (preamble[cursor] === "[") {
@@ -1548,7 +1571,7 @@ function analyzeLatexDiagnostics(source: string): LatexDiagnostic[] {
     // Strip unescaped comment
     let line = rawLine;
     for (let i = 0; i < rawLine.length; i++) {
-      if (rawLine[i] === "%" && (i === 0 || rawLine[i - 1] !== "\\")) {
+      if (rawLine[i] === "%" && !isEscapedChar(rawLine, i)) {
         line = rawLine.slice(0, i);
         break;
       }
@@ -1657,8 +1680,67 @@ function analyzeLatexDiagnostics(source: string): LatexDiagnostic[] {
 /* ==================== FULL DOCUMENT COMPILER ==================== */
 
 interface PageFootnote {
-  num: number;
+  num: number | string;
   html: string;
+}
+
+/** LaTeX \fnsymbol sequence used by \thanks inside \title / \author / \date */
+const THANKS_SYMBOLS = ["*", "†", "‡", "§", "¶", "‖", "**", "††", "‡‡"];
+
+function thanksSymbol(n: number): string {
+  if (n >= 1 && n <= THANKS_SYMBOLS.length) return THANKS_SYMBOLS[n - 1];
+  return String(n);
+}
+
+/** Remove \thanks{...} notes (with nested braces) from plain metadata strings */
+function stripThanks(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const m = /^\\thanks(?![a-zA-Z])\s*/.exec(text.slice(i));
+    if (m && text[i + m[0].length] === "{") {
+      const grp = readBalancedBraces(text, i + m[0].length);
+      if (grp) {
+        i = grp.nextPos;
+        continue;
+      }
+    }
+    const fm = /^\\footnotemark(?![a-zA-Z])(?:\s*\[[^\]]*\])?/.exec(text.slice(i));
+    if (fm) {
+      i += fm[0].length;
+      continue;
+    }
+    out += text[i];
+    i++;
+  }
+  return out.replace(/\s*\\and\b\s*/g, ", ").trim();
+}
+
+/** Split an \author{...} string on top-level \and separators (ignoring \and inside braces like \thanks{...}) */
+function splitTopLevelAnd(authorSrc: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < authorSrc.length; i++) {
+    const ch = authorSrc[i];
+    if (ch === "\\") {
+      if (depth === 0) {
+        const m = /^\\and(?![a-zA-Z])/.exec(authorSrc.slice(i));
+        if (m) {
+          parts.push(authorSrc.slice(start, i));
+          i += m[0].length - 1;
+          start = i + 1;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}" && depth > 0) depth--;
+  }
+  parts.push(authorSrc.slice(start));
+  return parts.map((p) => p.trim()).filter(Boolean);
 }
 
 interface CompileContext {
@@ -1679,6 +1761,8 @@ interface CompileContext {
   tblCount: number;
   algCount: number;
   footnoteCount: number;
+  thanksCount: number;
+  inTitleBlock: boolean;
   pageNum: number;
   customCounters: Map<string, number>;
   customColors: Map<string, string>;
@@ -1895,7 +1979,9 @@ function renderFootnotesBlock(footnotes: PageFootnote[]): string {
   const fnList = footnotes
     .map(
       (fn) =>
-        `<div class="latex-footnote-item"><span class="latex-footnote-num">${fn.num}.</span><span>${fn.html}</span></div>`
+        `<div class="latex-footnote-item"><span class="latex-footnote-num">${escapeHtml(
+          typeof fn.num === "number" ? `${fn.num}.` : fn.num
+        )}</span><span>${fn.html}</span></div>`
     )
     .join("");
   return `<footer class="latex-footnotes"><hr class="latex-footnote-rule"/>${fnList}</footer>`;
@@ -1953,7 +2039,7 @@ export function compileLatexDocument(
   const preamble = beginDocIdx >= 0 ? clean.slice(0, beginDocIdx) : clean;
   let body =
     beginDocIdx >= 0
-      ? clean.slice(beginDocIdx + "\\begin{document}".length, endDocIdx >= 0 ? endDocIdx : undefined)
+      ? clean.slice(beginDocIdx + "\\begin{document}".length, endDocIdx > beginDocIdx ? endDocIdx : undefined)
       : clean;
 
   // Collect definitions from downloaded CTAN packages first, then override with user preamble
@@ -2063,12 +2149,25 @@ export function compileLatexDocument(
     hasPhysics: Boolean(loadedPackages["physics"]),
   };
 
-  const extractMeta = (cmd: string): string => {
-    const marker = `\\${cmd}{`;
-    const idx = clean.indexOf(marker);
-    if (idx < 0) return "";
-    const grp = readBalancedBraces(clean, idx + marker.length - 1);
-    return grp ? grp.value.trim() : "";
+  const extractAllMeta = (cmd: string): string[] => {
+    const results: string[] = [];
+    const rx = new RegExp(`\\\\${cmd}(?![a-zA-Z])\\s*(?:\\[[^\\]]*\\])?\\s*\\{`, "g");
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(clean)) !== null) {
+      // Skip macro definitions like \renewcommand{\title}{...} or \newcommand\title{...}
+      const before = clean.slice(Math.max(0, m.index - 40), m.index);
+      if (/\\(?:re|provide)?(?:new)?command\*?\s*\{?\s*$/.test(before)) continue;
+      const grp = readBalancedBraces(clean, m.index + m[0].length - 1);
+      if (grp) {
+        results.push(expandMacros(grp.value.trim(), allMacros));
+        rx.lastIndex = grp.nextPos;
+      }
+    }
+    return results;
+  };
+  const extractMeta = (cmd: string): string | null => {
+    const all = extractAllMeta(cmd);
+    return all.length > 0 ? all[all.length - 1] : null;
   };
 
   const todayStr = new Date().toLocaleDateString(undefined, {
@@ -2077,10 +2176,12 @@ export function compileLatexDocument(
     day: "numeric",
   });
 
-  const title = extractMeta("title");
-  const author = extractMeta("author");
+  const title = extractMeta("title") ?? "";
+  const allAuthors = extractAllMeta("author").filter(Boolean);
+  const author = allAuthors.join(" \\and ");
   const dateRaw = extractMeta("date");
-  const date = dateRaw ? dateRaw.replace(/\\today/g, todayStr) : todayStr;
+  // \date{} intentionally suppresses the date; only a missing \date falls back to \today
+  const date = dateRaw === null ? todayStr : dateRaw.replace(/\\today\b/g, todayStr);
 
   const ctx: CompileContext = {
     outline: [],
@@ -2100,6 +2201,8 @@ export function compileLatexDocument(
     tblCount: 0,
     algCount: 0,
     footnoteCount: 0,
+    thanksCount: 0,
+    inTitleBlock: false,
     pageNum: 1,
     customCounters: new Map(),
     customColors,
@@ -2223,9 +2326,9 @@ export function compileLatexDocument(
   return {
     html: joinedHtml,
     pages,
-    title: title || "Untitled LaTeX Document",
-    author,
-    date,
+    title: stripThanks(title) || "Untitled LaTeX Document",
+    author: stripThanks(author),
+    date: stripThanks(date),
     outline: ctx.outline,
     diagnostics,
     wordCount: plainWords,
@@ -2350,9 +2453,11 @@ function renderBlocks(
           cmd === "pagecolor"
         ) {
           let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
           if (src[cursor] === "[") {
             const cb = src.indexOf("]", cursor);
             if (cb > 0) cursor = cb + 1;
+            while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
           }
           const grp = readBalancedBraces(src, cursor);
           pos = grp ? grp.nextPos : afterCmd;
@@ -2445,13 +2550,20 @@ function renderBlocks(
 
         if (cmd === "maketitle") {
           flushParagraph();
-          out.push(
-            `<header class="latex-title-block">${
-              ctx.title ? `<h1 class="latex-doc-title">${renderInline(ctx.title, ctx)}</h1>` : ""
-            }${ctx.author ? `<div class="latex-doc-author">${renderInline(ctx.author, ctx)}</div>` : ""}${
-              ctx.date ? `<div class="latex-doc-date">${renderInline(ctx.date, ctx)}</div>` : ""
-            }</header>`
-          );
+          ctx.inTitleBlock = true;
+          const titleHtml = ctx.title
+            ? `<h1 class="latex-doc-title">${renderInline(ctx.title, ctx)}</h1>`
+            : "";
+          const authorHtml = ctx.author
+            ? `<div class="latex-doc-author">${splitTopLevelAnd(ctx.author)
+                .map((a) => `<span class="latex-doc-author-item">${renderInline(a, ctx)}</span>`)
+                .join("")}</div>`
+            : "";
+          const dateHtml = ctx.date
+            ? `<div class="latex-doc-date">${renderInline(ctx.date, ctx)}</div>`
+            : "";
+          ctx.inTitleBlock = false;
+          out.push(`<header class="latex-title-block">${titleHtml}${authorHtml}${dateHtml}</header>`);
           pos = afterCmd;
           continue;
         }
@@ -3388,8 +3500,35 @@ function renderInline(src: string, ctx: CompileContext): string {
           }
         }
 
+        if (cmd === "footnotemark") {
+          let cursor = after;
+          let explicitNum: number | null = null;
+          while (cursor < src.length && (src[cursor] === " " || src[cursor] === "\t")) cursor++;
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              const parsed = parseInt(src.slice(cursor + 1, cb).trim(), 10);
+              if (Number.isFinite(parsed) && parsed > 0) explicitNum = parsed;
+              cursor = cb + 1;
+            }
+          }
+          if (ctx.inTitleBlock) {
+            const idx = explicitNum ?? ++ctx.thanksCount;
+            out += `<sup class="latex-fn-mark">${escapeHtml(thanksSymbol(idx))}</sup>`;
+          } else {
+            const idx = explicitNum ?? ++ctx.footnoteCount;
+            out += `<sup class="latex-fn-mark">${idx}</sup>`;
+          }
+          i = cursor;
+          continue;
+        }
+
         // Single-argument (or optional-bracket + brace) formatting & package commands
         let argStart = after;
+        let footnoteOptNum: number | null = null;
+        if (cmd === "thanks" || cmd === "footnote" || cmd === "footnotetext") {
+          while (argStart < src.length && /\s/.test(src[argStart])) argStart++;
+        }
         if (
           (cmd === "SI" ||
             cmd === "qty" ||
@@ -3402,11 +3541,22 @@ function renderInline(src: string, ctx: CompileContext): string {
             cmd === "citet" ||
             cmd === "parencite" ||
             cmd === "textcite" ||
-            cmd === "autocite") &&
+            cmd === "autocite" ||
+            cmd === "footnote" ||
+            cmd === "footnotetext") &&
           src[argStart] === "["
         ) {
           const cb = src.indexOf("]", argStart);
-          if (cb > argStart) argStart = cb + 1;
+          if (cb > argStart) {
+            if (cmd === "footnote" || cmd === "footnotetext") {
+              const parsed = parseInt(src.slice(argStart + 1, cb).trim(), 10);
+              if (Number.isFinite(parsed) && parsed > 0) footnoteOptNum = parsed;
+            }
+            argStart = cb + 1;
+            if (cmd === "footnote" || cmd === "footnotetext") {
+              while (argStart < src.length && /\s/.test(src[argStart])) argStart++;
+            }
+          }
         }
         const grp = readBalancedBraces(src, argStart);
         if (grp) {
@@ -3630,11 +3780,26 @@ function renderInline(src: string, ctx: CompileContext): string {
               }
               break;
             }
+            case "thanks": {
+              ctx.thanksCount++;
+              const mark = thanksSymbol(ctx.thanksCount);
+              ctx.pageFootnotes.push({ num: mark, html: renderInline(val, ctx) });
+              out += `<sup class="latex-fn-mark">${escapeHtml(mark)}</sup>`;
+              i = grp.nextPos;
+              continue;
+            }
             case "footnote": {
-              ctx.footnoteCount++;
-              const num = ctx.footnoteCount;
+              const num = footnoteOptNum ?? ++ctx.footnoteCount;
               ctx.pageFootnotes.push({ num, html: renderInline(val, ctx) });
               out += `<sup class="latex-fn-mark">${num}</sup>`;
+              i = grp.nextPos;
+              continue;
+            }
+            case "footnotetext": {
+              const num =
+                footnoteOptNum ??
+                (ctx.footnoteCount > 0 ? ctx.footnoteCount : ++ctx.footnoteCount);
+              ctx.pageFootnotes.push({ num, html: renderInline(val, ctx) });
               i = grp.nextPos;
               continue;
             }

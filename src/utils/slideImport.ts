@@ -136,7 +136,8 @@ function applyColorModifiers(baseHex: string, colorNode: XmlNode): string | null
 
   const tintNode = findChild(colorNode, "tint");
   if (tintNode) {
-    const pct = clamp((parseInt(getAttr(tintNode, "val") || "100000", 10) || 100000) / 100000, 0, 1);
+    const raw = parseInt(getAttr(tintNode, "val") ?? "", 10);
+    const pct = clamp((Number.isFinite(raw) ? raw : 100000) / 100000, 0, 1);
     r = r * pct + 255 * (1 - pct);
     g = g * pct + 255 * (1 - pct);
     b = b * pct + 255 * (1 - pct);
@@ -144,7 +145,8 @@ function applyColorModifiers(baseHex: string, colorNode: XmlNode): string | null
 
   const shadeNode = findChild(colorNode, "shade");
   if (shadeNode) {
-    const pct = clamp((parseInt(getAttr(shadeNode, "val") || "100000", 10) || 100000) / 100000, 0, 1);
+    const raw = parseInt(getAttr(shadeNode, "val") ?? "", 10);
+    const pct = clamp((Number.isFinite(raw) ? raw : 100000) / 100000, 0, 1);
     r *= pct;
     g *= pct;
     b *= pct;
@@ -153,10 +155,10 @@ function applyColorModifiers(baseHex: string, colorNode: XmlNode): string | null
   const lumModNode = findChild(colorNode, "lummod");
   const lumOffNode = findChild(colorNode, "lumoff");
   if (lumModNode || lumOffNode) {
-    const mod = lumModNode
-      ? (parseInt(getAttr(lumModNode, "val") || "100000", 10) || 100000) / 100000
-      : 1;
-    const off = lumOffNode ? (parseInt(getAttr(lumOffNode, "val") || "0", 10) || 0) / 100000 : 0;
+    const rawMod = lumModNode ? parseInt(getAttr(lumModNode, "val") ?? "", 10) : NaN;
+    const mod = lumModNode ? (Number.isFinite(rawMod) ? rawMod : 100000) / 100000 : 1;
+    const rawOff = lumOffNode ? parseInt(getAttr(lumOffNode, "val") ?? "", 10) : NaN;
+    const off = lumOffNode ? (Number.isFinite(rawOff) ? rawOff : 0) / 100000 : 0;
     // Approximate HSL luminance transform cleanly via RGB scaling + white offset
     r = clamp(r * mod + 255 * off, 0, 255);
     g = clamp(g * mod + 255 * off, 0, 255);
@@ -189,30 +191,34 @@ async function encodeImageWithBudget(
       safeBuf.set(imgBytes);
       const blob = new Blob([safeBuf], { type: mime });
       const bitmap = await createImageBitmap(blob);
-      const maxDim = 960;
-      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height, 1));
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        if (mime === "image/jpeg" || mime === "image/jpg") {
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, w, h);
+      try {
+        const maxDim = 960;
+        const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height, 1));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const outMime =
+            mime === "image/png" && imgBytes.byteLength < 350_000 ? "image/png" : "image/jpeg";
+          if (outMime === "image/jpeg") {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, w, h);
+          }
+          ctx.drawImage(bitmap, 0, 0, w, h);
+          const outBlob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, outMime, outMime === "image/jpeg" ? 0.8 : undefined)
+          );
+          if (outBlob && outBlob.size < imgBytes.byteLength) {
+            finalBytes = new Uint8Array(await outBlob.arrayBuffer());
+            finalMime = outMime;
+          }
         }
-        ctx.drawImage(bitmap, 0, 0, w, h);
-        const outMime = mime === "image/png" && imgBytes.byteLength < 350_000 ? "image/png" : "image/jpeg";
-        const outBlob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, outMime, outMime === "image/jpeg" ? 0.8 : undefined)
-        );
-        if (outBlob && outBlob.size < imgBytes.byteLength) {
-          finalBytes = new Uint8Array(await outBlob.arrayBuffer());
-          finalMime = outMime;
-        }
+      } finally {
+        bitmap.close();
       }
-      bitmap.close();
     } catch {
       // Fall back to original image bytes if canvas decode fails
     }
@@ -1037,7 +1043,16 @@ async function importPptxBytes(
             const cy0 = parseFloat(getAttr(chOff, "y") || "0");
             const cw = parseFloat(getAttr(chExt, "cx") || "0");
             const chh = parseFloat(getAttr(chExt, "cy") || "0");
-            if (gw > 0 && gh > 0 && cw > 0 && chh > 0) {
+            if (
+              Number.isFinite(gx) &&
+              Number.isFinite(gy) &&
+              Number.isFinite(cx0) &&
+              Number.isFinite(cy0) &&
+              gw > 0 &&
+              gh > 0 &&
+              cw > 0 &&
+              chh > 0
+            ) {
               const sx = (gw / cw) * transform.scaleX;
               const sy = (gh / chh) * transform.scaleY;
               nextTransform = {
@@ -1110,7 +1125,7 @@ async function importPptxBytes(
               y: box.y,
               w: box.w,
               h: shapeKind === "line" ? Math.max(0.5, box.h) : Math.max(1.5, box.h),
-              fill: shapeKind === "line" ? stroke || fill || "#B81D24" : fill || "transparent",
+              fill: shapeKind === "line" ? stroke || fill || "#B81D24" : fill || undefined,
               stroke: shapeKind === "line" ? undefined : stroke || undefined,
             });
           }
@@ -1600,7 +1615,7 @@ async function importOdpBytes(
             type: "shape",
             shapeKind,
             ...box,
-            fill: shapeKind === "line" ? st?.stroke || "#B81D24" : st?.fill || "#FAF8F8",
+            fill: shapeKind === "line" ? st?.stroke || "#B81D24" : st?.fill || undefined,
             stroke: shapeKind === "line" ? undefined : st?.stroke,
           });
         }
@@ -1656,6 +1671,8 @@ async function importPdfToMoonSlideDeck(
   const task = pdfjsLib.getDocument(
     buildPdfDocumentOptions(bytes) as Parameters<typeof pdfjsLib.getDocument>[0]
   );
+  const slides: MoonSlideItem[] = [];
+  try {
   const doc = await task.promise;
 
   const pageCount = Math.min(doc.numPages, MAX_PDF_SLIDES);
@@ -1664,7 +1681,6 @@ async function importPdfToMoonSlideDeck(
   }
 
   const imageBudget: ImageBudget = { usedBytes: 0, maxBytes: MAX_DECK_IMAGE_BYTES, warned: false };
-  const slides: MoonSlideItem[] = [];
 
   for (let p = 1; p <= pageCount; p++) {
     const page = await doc.getPage(p);
@@ -1854,8 +1870,9 @@ async function importPdfToMoonSlideDeck(
       // ignore
     }
   }
-
-  await task.destroy().catch(() => {});
+  } finally {
+    await task.destroy().catch(() => {});
+  }
 
   if (slides.length === 0) {
     throw new Error("Could not extract any slides from this PDF file.");
@@ -1906,6 +1923,23 @@ export function markdownToMoonSlideDeck(md: string): MoonSlideDeckData {
       .split(/\n{3,}/)
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+
+  if (chunks.length === 0) {
+    return {
+      theme: "crimson-classic",
+      slides: [
+        {
+          id: uid("slide"),
+          layout: "title",
+          background: "#FFFFFF",
+          accentBar: true,
+          notes: "",
+          transition: "none",
+          elements: [],
+        },
+      ],
+    };
   }
 
   const slides: MoonSlideItem[] = chunks.slice(0, MAX_IMPORT_SLIDES).map((chunk, idx) => {
@@ -1968,7 +2002,7 @@ export function markdownToMoonSlideDeck(md: string): MoonSlideDeckData {
         align: "center",
         color: "#1C1917",
       });
-      const subText = subtitle || bodyLines.join("\n");
+      const subText = [subtitle, ...bodyLines].filter(Boolean).join("\n");
       if (subText) {
         elements.push({
           id: uid("el"),

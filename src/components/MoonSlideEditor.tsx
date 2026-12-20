@@ -282,8 +282,11 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const slideImportInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const flashTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const importingSlideRef = useRef(false);
 
-  const safeIdx = Math.min(activeIndex, Math.max(0, data.slides.length - 1));
+  const safeIdx = Math.max(0, Math.min(activeIndex, data.slides.length - 1));
   const currentSlide = data.slides[safeIdx] || data.slides[0];
   const selectedEl = currentSlide?.elements.find((e) => e.id === selectedElId) || null;
 
@@ -291,6 +294,25 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     () => resolveDeckStyle(data, currentSlide),
     [data, currentSlide]
   );
+
+  const latestRef = useRef({
+    data,
+    safeIdx,
+    effectiveDeckStyle,
+    onChange,
+    onRename,
+  });
+  latestRef.current = { data, safeIdx, effectiveDeckStyle, onChange, onRename };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
 
   // Switch inspector tab naturally when selecting / deselecting elements
   useEffect(() => {
@@ -302,8 +324,15 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   }, [selectedElId]);
 
   const flash = (msg: string) => {
+    if (!mountedRef.current) return;
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
     setStatusNotice(msg);
-    setTimeout(() => setStatusNotice((cur) => (cur === msg ? null : cur)), 2800);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setStatusNotice((cur) => (cur === msg ? null : cur));
+    }, 2800);
   };
 
   const updateDeck = (
@@ -374,7 +403,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
         if (e.key === "Escape") setPresenting(false);
         else if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") {
           e.preventDefault();
-          setActiveIndex((i) => Math.min(data.slides.length - 1, i + 1));
+          setActiveIndex((i) => Math.max(0, Math.min(data.slides.length - 1, i + 1)));
         } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
           e.preventDefault();
           setActiveIndex((i) => Math.max(0, i - 1));
@@ -400,12 +429,25 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [presenting, data.slides.length, selectedEl]);
+  }, [presenting, data, safeIdx, selectedEl, selectedElId]);
+
+  // Release drag state cleanly if mouseup happens outside the stage or the window loses focus
+  useEffect(() => {
+    if (!dragState) return;
+    const clearDrag = () => setDragState(null);
+    window.addEventListener("mouseup", clearDrag);
+    window.addEventListener("blur", clearDrag);
+    return () => {
+      window.removeEventListener("mouseup", clearDrag);
+      window.removeEventListener("blur", clearDrag);
+    };
+  }, [dragState]);
 
   // Drag / Resize handlers on stage
   const handleStageMouseMove = (e: React.MouseEvent) => {
     if (!dragState || !stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const dxPct = ((e.clientX - dragState.startMouseX) / rect.width) * 100;
     const dyPct = ((e.clientY - dragState.startMouseY) / rect.height) * 100;
 
@@ -432,6 +474,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   };
 
   const handleDuplicateSlide = () => {
+    if (!currentSlide) return;
     const clone: MoonSlideItem = {
       ...structuredClone(currentSlide),
       id: uid("slide"),
@@ -470,8 +513,10 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   const insertImageFileOnSlide = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
-        insertElement({
+      if (!mountedRef.current) return;
+      if (typeof reader.result === "string" && reader.result.startsWith("data:image/")) {
+        const cur = latestRef.current;
+        const newEl: SlideElement = {
           id: uid("el"),
           type: "image",
           x: 24,
@@ -480,9 +525,19 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           h: 48,
           imageUrl: reader.result,
           objectFit: "cover",
-          borderRadius: effectiveDeckStyle.borderRadius,
+          borderRadius: cur.effectiveDeckStyle.borderRadius,
           opacity: 1,
-        });
+        };
+        const nextSlides = cur.data.slides.map((s, idx) =>
+          idx === cur.safeIdx ? { ...s, elements: [...s.elements, newEl] } : s
+        );
+        const label = cur.data.deckStyle?.themeName || cur.data.theme || "Styled";
+        cur.onChange(
+          { ...cur.data, slides: nextSlides },
+          `${nextSlides.length} slide${nextSlides.length === 1 ? "" : "s"} · ${label}`
+        );
+        setSelectedElId(newEl.id);
+        setInspectorTab("element");
         flash(`Inserted image ${file.name}`);
       }
     };
@@ -497,14 +552,18 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   };
 
   const importSinglePresentationFile = async (file: File) => {
+    if (importingSlideRef.current) return;
+    importingSlideRef.current = true;
     setImportingSlide(true);
     try {
       const res = await importPresentationFileToMoonSlide(file);
-      onChange(
+      if (!mountedRef.current) return;
+      const cur = latestRef.current;
+      cur.onChange(
         res.data,
         `${res.slideCount} slide${res.slideCount === 1 ? "" : "s"} · ${res.formatLabel}`
       );
-      onRename(res.title);
+      cur.onRename(res.title);
       setActiveIndex(0);
       setSelectedElId(null);
       const warnSuffix = res.warnings.length > 0 ? ` (${res.warnings[0]})` : "";
@@ -514,11 +573,15 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
         }${warnSuffix}`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg =
         err instanceof Error ? err.message : "Could not import this presentation file.";
       flash(msg);
     } finally {
-      setImportingSlide(false);
+      importingSlideRef.current = false;
+      if (mountedRef.current) {
+        setImportingSlide(false);
+      }
     }
   };
 
@@ -602,7 +665,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   };
 
   const handleExportPdf = async (openInStudio: boolean) => {
-    const bytes = await exportMoonSlideToPdf(fileName, data);
+    let bytes: Awaited<ReturnType<typeof exportMoonSlideToPdf>>;
+    try {
+      bytes = await exportMoonSlideToPdf(fileName, data);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Could not export this presentation to PDF.");
+      return;
+    }
     const pdfName = `${fileName.replace(/\.pdf$/i, "")}.pdf`;
     if (openInStudio) {
       onOpenInMoonPdf(bytes, pdfName);
@@ -612,9 +681,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     }
   };
 
-  const renderShapeVisual = (el: SlideElement, scaleFactor: number) => {
+  const renderShapeVisual = (
+    el: SlideElement,
+    scaleFactor: number,
+    slide: MoonSlideItem | undefined = currentSlide
+  ) => {
     const kind = el.shapeKind || "rounded";
-    const fill = el.fill ?? "#FDF2F2";
+    const fill = el.fill || "";
     const stroke = el.stroke;
     const strokeWidth = el.strokeWidth ?? (stroke ? 1.5 : 0);
     const strokeStyle = el.strokeStyle || "solid";
@@ -685,7 +758,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                 fontSize: `${(el.fontSize || 16) * scaleFactor}px`,
                 fontWeight: getFontWeightNumber(el.fontWeight || "semibold"),
                 fontStyle: el.italic ? "italic" : "normal",
-                color: el.color || (isDarkHex(fill) ? "#FFFFFF" : "#1C1917"),
+                color: el.color || (isDarkHex(fill || slide?.background) ? "#FFFFFF" : "#1C1917"),
               }}
             >
               {el.content}
@@ -727,7 +800,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             className="pointer-events-none absolute left-0 top-0 bottom-0"
             style={{
               width: `${Math.max(2, 5 * scaleFactor)}px`,
-              backgroundColor: stroke || currentSlide?.accentColor || "#B81D24",
+              backgroundColor: stroke || slide?.accentColor || "#B81D24",
             }}
           />
         )}
@@ -744,7 +817,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               textAlign: el.align || "center",
               lineHeight: el.lineHeight ?? 1.35,
               letterSpacing: el.letterSpacing ? `${el.letterSpacing}em` : undefined,
-              color: el.color || (isDarkHex(fill) ? "#FFFFFF" : "#1C1917"),
+              color: el.color || (isDarkHex(fill || slide?.background) ? "#FFFFFF" : "#1C1917"),
             }}
           >
             {el.content}
@@ -754,9 +827,14 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     );
   };
 
-  const renderElementStatic = (el: SlideElement, scaleFactor = 1, showGuides = false) => {
+  const renderElementStatic = (
+    el: SlideElement,
+    scaleFactor = 1,
+    showGuides = false,
+    slide: MoonSlideItem | undefined = currentSlide
+  ) => {
     if (el.type === "shape") {
-      return renderShapeVisual(el, scaleFactor);
+      return renderShapeVisual(el, scaleFactor, slide);
     }
 
     if (el.type === "image" && el.imageUrl) {
@@ -808,7 +886,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           <div
             className="h-full w-full rounded-[2px] border border-dashed"
             style={{
-              borderColor: isDarkHex(currentSlide?.background)
+              borderColor: isDarkHex(slide?.background)
                 ? "rgba(255,255,255,0.14)"
                 : "rgba(15,23,42,0.12)",
             }}
@@ -910,8 +988,10 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             </span>
             <button
               type="button"
-              disabled={safeIdx === data.slides.length - 1}
-              onClick={() => setActiveIndex((i) => Math.min(data.slides.length - 1, i + 1))}
+              disabled={safeIdx >= data.slides.length - 1}
+              onClick={() =>
+                setActiveIndex((i) => Math.max(0, Math.min(data.slides.length - 1, i + 1)))
+              }
               className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30"
             >
               <ChevronRight className="h-4 w-4" />
@@ -1169,7 +1249,11 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                         title="Bold"
                         onClick={() =>
                           updateElement(selectedEl.id, {
-                            fontWeight: selectedEl.fontWeight === "bold" ? "normal" : "bold",
+                            fontWeight:
+                              selectedEl.fontWeight === "bold" ||
+                              selectedEl.fontWeight === "extrabold"
+                                ? "normal"
+                                : "bold",
                           })
                         }
                         className={`rounded p-1.5 ${
@@ -1677,7 +1761,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                           transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
                         }}
                       >
-                        {renderElementStatic(el, 0.2, true)}
+                        {renderElementStatic(el, 0.2, true, slide)}
                       </div>
                     ))}
                   </div>
@@ -1820,7 +1904,11 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                         >
                           <textarea
                             ref={(node) => {
-                              textareaRefs.current[el.id] = node;
+                              if (node) {
+                                textareaRefs.current[el.id] = node;
+                              } else {
+                                delete textareaRefs.current[el.id];
+                              }
                             }}
                             value={el.content || ""}
                             placeholder={el.placeholder || ""}

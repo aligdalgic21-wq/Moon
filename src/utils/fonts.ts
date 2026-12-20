@@ -62,9 +62,12 @@ export const FONT_SIZE_PRESETS = [
 ];
 
 export function formatFontStack(fontName: string): string {
-  const found = MOON_FONTS.find((f) => f.name.toLowerCase() === fontName.toLowerCase());
+  const clean = (fontName || "")
+    .replace(/["'\\;<>{}\r\n\0]/g, "")
+    .trim() || "Inter";
+  const found = MOON_FONTS.find((f) => f.name.toLowerCase() === clean.toLowerCase());
   const fallback = found?.fallback || "sans-serif";
-  return `"${fontName}", ${fallback}`;
+  return `"${clean}", ${fallback}`;
 }
 
 export function clampFontSize(n: number): number {

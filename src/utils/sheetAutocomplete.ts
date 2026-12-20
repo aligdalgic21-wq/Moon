@@ -801,7 +801,7 @@ export function computeAutoFillSlice(
         const offsetSteps =
           directionSign === 1
             ? srcLen + i - srcIdx
-            : -(i + 1 + (srcLen - 1 - srcIdx));
+            : -(i + 1 + srcIdx);
         out.push(
           shiftFormulaReferences(
             raw,
@@ -827,7 +827,7 @@ export function computeAutoFillSlice(
       const offsetSteps =
         directionSign === 1
           ? srcLen + i - srcIdx
-          : -(i + 1 + (srcLen - 1 - srcIdx));
+          : -(i + 1 + srcIdx);
       const dCol = axis === "col" ? offsetSteps : 0;
       const dRow = axis === "row" ? offsetSteps : 0;
       out.push(shiftFormulaReferences(sourceRaws[srcIdx], dCol, dRow));
@@ -964,7 +964,7 @@ export function computeAutoFillSlice(
       const offsetSteps =
         directionSign === 1
           ? srcLen + i - srcIdx
-          : -(i + 1 + (srcLen - 1 - srcIdx));
+          : -(i + 1 + srcIdx);
       out.push(
         shiftFormulaReferences(
           raw,

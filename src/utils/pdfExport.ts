@@ -34,8 +34,10 @@ const CHAR_FALLBACKS: Record<string, string> = {
   "\u2018": "'", "\u2019": "'", // ‘ ’
   "\u201C": '"', "\u201D": '"', // “ ”
   "\u2013": "-", "\u2014": "-", // – —
-  "\u2026": "...", "\u00A0": " ",
+  "\u2026": "...", "\u00A0": " ", "\u2016": "||",
 };
+
+const EXTRA_WINANSI_CODES = new Set([0x2020, 0x2021, 0x2022]); // † ‡ •
 
 function sanitizePdfText(raw: string): string {
   let out = "";
@@ -46,8 +48,8 @@ function sanitizePdfText(raw: string): string {
       out += CHAR_FALLBACKS[ch];
     } else {
       const code = ch.charCodeAt(0);
-      // Keep printable ASCII & standard WinAnsi Latin-1 characters (ä, ö, ü, ç, é, ß, etc.)
-      if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff)) {
+      // Keep printable ASCII, standard WinAnsi Latin-1 (ä, ö, ü, ç, é, ß, §, ¶), and † ‡ •
+      if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || EXTRA_WINANSI_CODES.has(code)) {
         out += ch;
       } else {
         out += " ";
@@ -143,6 +145,9 @@ function getVisualPageTransform(page: PDFPage): {
 
 function parseColorToPdf(input: string): { color: ReturnType<typeof rgb>; alpha: number } {
   const trimmed = (input || "").trim();
+  if (/^(transparent|none)$/i.test(trimmed)) {
+    return { color: rgb(0, 0, 0), alpha: 0 };
+  }
   const rgbaMatch =
     /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
   if (rgbaMatch) {
@@ -1033,9 +1038,73 @@ export async function exportMoonLatexToPdf(
   };
 
   const src = latexData.source || "";
+  const readBalancedBracesPdf = (
+    input: string,
+    openPos: number
+  ): { value: string; nextPos: number } | null => {
+    if (input[openPos] !== "{") return null;
+    let depth = 1;
+    let i = openPos + 1;
+    while (i < input.length && depth > 0) {
+      if (input[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (input[i] === "{") depth++;
+      else if (input[i] === "}") depth--;
+      i++;
+    }
+    if (depth !== 0) return null;
+    return { value: input.slice(openPos + 1, i - 1), nextPos: i };
+  };
+
+  const stripLatexCommentsPdf = (input: string): string => {
+    let inVerb = false;
+    return input
+      .split(/\r?\n/)
+      .map((line) => {
+        if (inVerb) {
+          if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) inVerb = false;
+          return line;
+        }
+        const vb = /\\begin\{(verbatim|lstlisting|minted)\}/.exec(line);
+        if (vb) {
+          if (!/\\end\{(verbatim|lstlisting|minted)\}/.test(line.slice(vb.index + vb[0].length))) {
+            inVerb = true;
+          }
+          return line;
+        }
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === "%") {
+            let bs = 0;
+            for (let k = i - 1; k >= 0 && line[k] === "\\"; k--) bs++;
+            if (bs % 2 === 0) return line.slice(0, i);
+          }
+        }
+        return line;
+      })
+      .join("\n");
+  };
+
+  const cleanSrc = stripLatexCommentsPdf(src);
+  const PDF_THANKS_SYMBOLS = ["*", "†", "‡", "§", "¶", "||", "**", "††", "‡‡"];
+  const getThanksMark = (n: number) =>
+    n >= 1 && n <= PDF_THANKS_SYMBOLS.length ? PDF_THANKS_SYMBOLS[n - 1] : String(n);
+
+  let thanksCount = 0;
+  let footnoteCount = 0;
+  const pageFootnotes: Array<{ mark: string; text: string }> = [];
+
   const stripInlineLatex = (s: string) =>
     sanitizePdfText(
       s
+        .replace(/\\%/g, "%")
+        .replace(/\\&/g, "&")
+        .replace(/\\_/g, "_")
+        .replace(/\\#/g, "#")
+        .replace(/\\\$/g, "$")
+        .replace(/\\href\{[^}]*\}\{([^}]*)\}/g, "$1")
+        .replace(/\\url\{([^}]*)\}/g, "$1")
         .replace(/\\textbf\{([^}]*)\}/g, "$1")
         .replace(/\\textit\{([^}]*)\}/g, "$1")
         .replace(/\\emph\{([^}]*)\}/g, "$1")
@@ -1047,51 +1116,148 @@ export async function exportMoonLatexToPdf(
         .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1)/($2)")
         .replace(/\\sqrt\{([^}]*)\}/g, "sqrt($1)")
         .replace(/\\(alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|omega|infty|pm|times|cdot|leq|geq|neq|approx|sum|int|to|implies)/g, "$1")
+        .replace(/\\\\(?:\[[^\]]*\])?/g, " ")
         .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/g, " ")
         .replace(/[{}]/g, "")
         .replace(/\s+/g, " ")
         .trim()
     );
 
-  const titleM = /\\title\{([^}]*)\}/.exec(src);
-  const authorM = /\\author\{([^}]*)\}/.exec(src);
-  const dateM = /\\date\{([^}]*)\}/.exec(src);
-
-  if (titleM?.[1]) {
-    const tStr = stripInlineLatex(titleM[1]);
-    const tw = fontBold.widthOfTextAtSize(tStr, 20);
-    page.drawText(tStr, {
-      x: Math.max(margin, (pageW - tw) / 2),
-      y: y - 20,
-      size: 20,
-      font: fontBold,
-      color: ink,
-    });
-    y -= 32;
-    if (authorM?.[1]) {
-      const aStr = stripInlineLatex(authorM[1]);
-      const aw = fontRegular.widthOfTextAtSize(aStr, 11.5);
-      page.drawText(aStr, {
-        x: Math.max(margin, (pageW - aw) / 2),
-        y: y - 12,
-        size: 11.5,
-        font: fontRegular,
-        color: muted,
-      });
-      y -= 18;
+  const extractNotes = (raw: string, inTitleBlock: boolean): string => {
+    let out = "";
+    let i = 0;
+    while (i < raw.length) {
+      if (raw[i] === "\\") {
+        const cm = /^\\(thanks|footnote|footnotemark|footnotetext)(?![a-zA-Z])/.exec(raw.slice(i));
+        if (cm) {
+          const cmd = cm[1];
+          let cursor = i + cm[0].length;
+          while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++;
+          let optNum: number | null = null;
+          if (cmd !== "thanks" && raw[cursor] === "[") {
+            const cb = raw.indexOf("]", cursor);
+            if (cb > cursor) {
+              const parsed = parseInt(raw.slice(cursor + 1, cb).trim(), 10);
+              if (Number.isFinite(parsed) && parsed > 0) optNum = parsed;
+              cursor = cb + 1;
+              while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++;
+            }
+          }
+          if (cmd === "footnotemark") {
+            if (inTitleBlock) {
+              const idx = optNum ?? ++thanksCount;
+              out += getThanksMark(idx);
+            } else {
+              const idx = optNum ?? ++footnoteCount;
+              out += `[${idx}]`;
+            }
+            i = cursor;
+            continue;
+          }
+          const grp = readBalancedBracesPdf(raw, cursor);
+          if (grp) {
+            const noteText = stripInlineLatex(grp.value);
+            if (cmd === "thanks") {
+              thanksCount++;
+              const mark = getThanksMark(thanksCount);
+              if (noteText) pageFootnotes.push({ mark, text: noteText });
+              out += mark;
+            } else if (cmd === "footnote") {
+              const num = optNum ?? ++footnoteCount;
+              if (noteText) pageFootnotes.push({ mark: `${num}.`, text: noteText });
+              out += `[${num}]`;
+            } else if (cmd === "footnotetext") {
+              const num = optNum ?? (footnoteCount > 0 ? footnoteCount : ++footnoteCount);
+              if (noteText) pageFootnotes.push({ mark: `${num}.`, text: noteText });
+            }
+            i = grp.nextPos;
+            continue;
+          }
+        }
+      }
+      out += raw[i];
+      i++;
     }
-    if (dateM?.[1]) {
-      const dRaw = dateM[1].replace(/\\today/g, new Date().toLocaleDateString());
-      const dStr = stripInlineLatex(dRaw);
-      const dw = fontItalic.widthOfTextAtSize(dStr, 10);
-      page.drawText(dStr, {
-        x: Math.max(margin, (pageW - dw) / 2),
-        y: y - 10,
-        size: 10,
-        font: fontItalic,
-        color: muted,
+    return out;
+  };
+
+  const extractAllMetaPdf = (cmd: string): string[] => {
+    const out: string[] = [];
+    const rx = new RegExp(`\\\\${cmd}(?![a-zA-Z])\\s*(?:\\[[^\\]]*\\])?\\s*\\{`, "g");
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(cleanSrc)) !== null) {
+      const before = cleanSrc.slice(Math.max(0, m.index - 40), m.index);
+      if (/\\(?:re|provide)?(?:new)?command\*?\s*\{?\s*$/.test(before)) continue;
+      const grp = readBalancedBracesPdf(cleanSrc, m.index + m[0].length - 1);
+      if (grp) {
+        out.push(grp.value.trim());
+        rx.lastIndex = grp.nextPos;
+      }
+    }
+    return out;
+  };
+
+  const drawCenteredWrapped = (
+    text: string,
+    size: number,
+    font: PDFFont,
+    color: ReturnType<typeof rgb>,
+    lineSpacing = 1.35
+  ) => {
+    if (!text) return;
+    const words = text.split(/\s+/);
+    let cur = "";
+    const outLines: string[] = [];
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      if (font.widthOfTextAtSize(cand, size) > maxW && cur) {
+        outLines.push(cur);
+        cur = w;
+      } else {
+        cur = cand;
+      }
+    }
+    if (cur) outLines.push(cur);
+    const lh = size * lineSpacing;
+    for (const ln of outLines) {
+      ensureSpace(lh);
+      const lw = font.widthOfTextAtSize(ln, size);
+      page.drawText(ln, {
+        x: Math.max(margin, (pageW - lw) / 2),
+        y: y - size,
+        size,
+        font,
+        color,
       });
-      y -= 20;
+      y -= lh;
+    }
+  };
+
+  const titles = extractAllMetaPdf("title");
+  const titleVal = titles.length > 0 ? titles[titles.length - 1] : "";
+  const authorVal = extractAllMetaPdf("author").filter(Boolean).join(" \\and ");
+  const dates = extractAllMetaPdf("date");
+  const dateVal = dates.length > 0 ? dates[dates.length - 1] : null;
+
+  if (titleVal) {
+    const tStr = stripInlineLatex(extractNotes(titleVal, true));
+    drawCenteredWrapped(tStr, 20, fontBold, ink, 1.3);
+    y -= 6;
+    if (authorVal) {
+      const aStr = stripInlineLatex(
+        extractNotes(authorVal, true).replace(/\\and(?![a-zA-Z])/g, "  ·  ")
+      );
+      drawCenteredWrapped(aStr, 11.5, fontRegular, muted, 1.4);
+      y -= 4;
+    }
+    const resolvedDate =
+      dateVal === null
+        ? new Date().toLocaleDateString()
+        : dateVal.replace(/\\today\b/g, new Date().toLocaleDateString());
+    if (resolvedDate.trim()) {
+      const dStr = stripInlineLatex(extractNotes(resolvedDate, true));
+      drawCenteredWrapped(dStr, 10, fontItalic, muted, 1.4);
+      y -= 6;
     }
     page.drawLine({
       start: { x: margin, y },
@@ -1103,9 +1269,9 @@ export async function exportMoonLatexToPdf(
     y -= 18;
   }
 
-  const bodyMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(src);
-  const preamble = bodyMatch ? src.slice(0, bodyMatch.index).replace(/%[^\n]*/g, "") : "";
-  const body = (bodyMatch ? bodyMatch[1] : src).replace(/%[^\n]*/g, "");
+  const bodyMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(cleanSrc);
+  const preamble = bodyMatch ? cleanSrc.slice(0, bodyMatch.index) : "";
+  const body = bodyMatch ? bodyMatch[1] : cleanSrc;
   const lines = body.split(/\r?\n/);
 
   let secNum = 0;
@@ -1156,10 +1322,40 @@ export async function exportMoonLatexToPdf(
     }
   }
 
+  const flushPdfFootnotes = () => {
+    if (pageFootnotes.length === 0) return;
+    const notes = pageFootnotes.splice(0, pageFootnotes.length);
+    ensureSpace(22);
+    y -= 8;
+    page.drawLine({
+      start: { x: margin, y },
+      end: { x: margin + maxW * 0.35, y },
+      thickness: 0.6,
+      color: muted,
+      opacity: 0.6,
+    });
+    y -= 8;
+    for (const fn of notes) {
+      drawWrapped(`${fn.mark} ${fn.text}`, 8.8, fontRegular, muted, 6);
+    }
+  };
+
   const startExplicitNewPage = () => {
+    flushPdfFootnotes();
     page = pdfDoc.addPage([pageW, pageH]);
     initPage(page);
     y = pageH - margin;
+  };
+
+  const extractHeadingArg = (
+    line: string,
+    cmd: "section" | "subsection" | "subsubsection"
+  ): { starred: boolean; title: string } | null => {
+    const m = new RegExp(`^\\\\${cmd}(\\*?)\\s*(?:\\[[^\\]]*\\])?\\s*\\{`).exec(line);
+    if (!m) return null;
+    const grp = readBalancedBracesPdf(line, m[0].length - 1);
+    if (!grp) return null;
+    return { starred: m[1] === "*", title: grp.value };
   };
 
   const drawWrapped = (text: string, size: number, font: PDFFont, color: ReturnType<typeof rgb>, indent = 0) => {
@@ -1214,7 +1410,7 @@ export async function exportMoonLatexToPdf(
       drawWrapped(sanitizePdfText(raw), 9.2, fontMono, ink, 12);
       continue;
     }
-    if (/^\\begin\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\[" || trimmed === "$$") {
+    if (/^\\begin\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\[" || (trimmed === "$$" && !inMathBlock)) {
       inMathBlock = true;
       continue;
     }
@@ -1228,57 +1424,62 @@ export async function exportMoonLatexToPdf(
       continue;
     }
 
-    const secM = /^\\section(\*?)\{([^}]*)\}/.exec(trimmed);
-    if (secM) {
+    const secH = extractHeadingArg(trimmed, "section");
+    if (secH) {
       y -= 8;
-      if (!secM[1]) {
+      if (!secH.starred) {
         secNum++;
         subSecNum = 0;
         subSubSecNum = 0;
       }
-      const label = secM[1] ? stripInlineLatex(secM[2]) : `${secNum}. ${stripInlineLatex(secM[2])}`;
+      const label = secH.starred
+        ? stripInlineLatex(extractNotes(secH.title, false))
+        : `${secNum}. ${stripInlineLatex(extractNotes(secH.title, false))}`;
       drawWrapped(label, 14, fontBold, ink);
       y -= 4;
       continue;
     }
-    const subM = /^\\subsection(\*?)\{([^}]*)\}/.exec(trimmed);
-    if (subM) {
+    const subH = extractHeadingArg(trimmed, "subsection");
+    if (subH) {
       y -= 5;
-      if (!subM[1]) {
+      if (!subH.starred) {
         subSecNum++;
         subSubSecNum = 0;
       }
-      const label = subM[1]
-        ? stripInlineLatex(subM[2])
-        : `${secNum}.${subSecNum} ${stripInlineLatex(subM[2])}`;
+      const label = subH.starred
+        ? stripInlineLatex(extractNotes(subH.title, false))
+        : `${secNum}.${subSecNum} ${stripInlineLatex(extractNotes(subH.title, false))}`;
       drawWrapped(label, 12, fontBold, ink);
       y -= 3;
       continue;
     }
-    const subSubM = /^\\subsubsection(\*?)\{([^}]*)\}/.exec(trimmed);
-    if (subSubM) {
+    const subSubH = extractHeadingArg(trimmed, "subsubsection");
+    if (subSubH) {
       y -= 4;
-      if (!subSubM[1]) subSubSecNum++;
-      const label = subSubM[1]
-        ? stripInlineLatex(subSubM[2])
-        : `${secNum}.${subSecNum}.${subSubSecNum} ${stripInlineLatex(subSubM[2])}`;
+      if (!subSubH.starred) subSubSecNum++;
+      const label = subSubH.starred
+        ? stripInlineLatex(extractNotes(subSubH.title, false))
+        : `${secNum}.${subSecNum}.${subSubSecNum} ${stripInlineLatex(extractNotes(subSubH.title, false))}`;
       drawWrapped(label, 11, fontBold, ink);
       y -= 2;
       continue;
     }
     if (trimmed.startsWith("\\item")) {
-      const rest = stripInlineLatex(trimmed.replace(/^\\item\s*(\[[^\]]*\])?\s*/, ""));
-      drawWrapped(`* ${rest}`, 10.5, fontRegular, ink, 14);
+      const rest = stripInlineLatex(
+        extractNotes(trimmed.replace(/^\\item\s*(\[[^\]]*\])?\s*/, ""), false)
+      );
+      drawWrapped(`• ${rest}`, 10.5, fontRegular, ink, 14);
       continue;
     }
     if (/^\\(begin|end)\{/.test(trimmed)) continue;
 
-    const clean = stripInlineLatex(trimmed);
+    const clean = stripInlineLatex(extractNotes(trimmed, false));
     if (clean) {
       drawWrapped(clean, 10.5, fontRegular, ink);
     }
   }
 
+  flushPdfFootnotes();
   return pdfDoc.save();
 }
 

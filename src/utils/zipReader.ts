@@ -24,6 +24,8 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   safeCopy.set(compressed);
   // Write and read concurrently so large streams (>64 KB) never hit backpressure deadlock.
   const writePromise = writer.write(safeCopy).then(() => writer.close());
+  // Attach a no-op rejection handler upfront so early stream errors never emit unhandledrejection.
+  void writePromise.catch(() => {});
 
   const reader = stream.readable.getReader();
   const chunks: Uint8Array[] = [];
@@ -53,6 +55,7 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
 
 function findEndOfCentralDirectory(bytes: Uint8Array): number {
   const minPos = Math.max(0, bytes.length - 65557);
+  let fallback = -1;
   for (let i = bytes.length - 22; i >= minPos; i--) {
     if (
       bytes[i] === 0x50 &&
@@ -60,10 +63,14 @@ function findEndOfCentralDirectory(bytes: Uint8Array): number {
       bytes[i + 2] === 0x05 &&
       bytes[i + 3] === 0x06
     ) {
-      return i;
+      const commentLen = bytes[i + 20] | (bytes[i + 21] << 8);
+      if (i + 22 + commentLen === bytes.length) {
+        return i;
+      }
+      if (fallback < 0) fallback = i;
     }
   }
-  return -1;
+  return fallback;
 }
 
 export class SimpleZipArchive {
@@ -79,12 +86,22 @@ export class SimpleZipArchive {
   }
 
   private normalizePath(path: string): string {
-    return path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^\.\//, "");
+    return path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^(?:\.\/)+/, "");
   }
 
   private lookup(path: string): ZipEntry | undefined {
     const norm = this.normalizePath(path);
-    return this.entries.get(norm) ?? this.lowerEntries.get(norm.toLowerCase());
+    const direct = this.entries.get(norm) ?? this.lowerEntries.get(norm.toLowerCase());
+    if (direct) return direct;
+    if (norm.includes("%")) {
+      try {
+        const decoded = this.normalizePath(decodeURIComponent(norm));
+        return this.entries.get(decoded) ?? this.lowerEntries.get(decoded.toLowerCase());
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
   }
 
   private parseCentralDirectory() {
@@ -148,7 +165,8 @@ export class SimpleZipArchive {
     const lhNameLen = this.view.getUint16(lh + 26, true);
     const lhExtraLen = this.view.getUint16(lh + 28, true);
     const dataStart = lh + 30 + lhNameLen + lhExtraLen;
-    const dataEnd = Math.min(this.bytes.length, dataStart + entry.compressedSize);
+    const dataEnd = dataStart + entry.compressedSize;
+    if (dataStart > this.bytes.length || dataEnd > this.bytes.length) return null;
     const rawSlice = this.bytes.subarray(dataStart, dataEnd);
 
     if (entry.compressionMethod === 0) {

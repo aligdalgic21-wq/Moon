@@ -246,6 +246,10 @@ const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: "eqref", template: "{$1}$0", detail: "Reference equation (n)", mode: "text", kind: "reference", priority: 94 },
   { name: "cite", template: "{$1}$0", detail: "Bibliography citation", mode: "text", kind: "citation", priority: 92 },
   { name: "footnote", template: "{$1}$0", detail: "Insert page footnote", mode: "text", kind: "command", priority: 88 },
+  { name: "thanks", template: "{$1}$0", detail: "Title/author acknowledgement footnote", mode: "any", kind: "command", priority: 88 },
+  { name: "footnotemark", template: "$0", detail: "Insert footnote mark only", mode: "any", kind: "command", priority: 74 },
+  { name: "footnotetext", template: "{$1}$0", detail: "Define footnote text for mark", mode: "text", kind: "command", priority: 74 },
+  { name: "and", template: " $0", detail: "Separate multiple authors in \\author", mode: "any", kind: "command", priority: 76 },
   { name: "item", template: " $0", detail: "List item", mode: "text", kind: "command", priority: 94 },
   { name: "bibitem", template: "{$1} $0", detail: "Bibliography entry", mode: "text", kind: "citation", priority: 78 },
   { name: "includegraphics", template: "[width=0.8\\textwidth]{$1}$0", detail: "Insert figure graphic", mode: "text", kind: "command", priority: 82 },
@@ -995,7 +999,7 @@ export function getLatexPredictions(
 
     for (const spec of candidates) {
       const remaining = spec.name.slice(prefix.length);
-      const escapedName = spec.name.replace(/\*/g, "\\*");
+      const escapedName = spec.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const beginsAfter = (ctx.after.match(new RegExp(`\\\\begin\\{${escapedName}\\}`, "g")) || []).length;
       const endsAfter = (ctx.after.match(new RegExp(`\\\\end\\{${escapedName}\\}`, "g")) || []).length;
       const alreadyHasEndBelow = endsAfter > beginsAfter;

@@ -625,6 +625,7 @@ export const WorkspaceManualModal: React.FC<WorkspaceManualModalProps> = ({
     counts.sheet += SHEET_FUNCTIONS.filter(
       (fn) =>
         fn.name.toLowerCase().includes(q) ||
+        fn.category.toLowerCase().includes(q) ||
         fn.description.toLowerCase().includes(q) ||
         fn.example.toLowerCase().includes(q)
     ).length;

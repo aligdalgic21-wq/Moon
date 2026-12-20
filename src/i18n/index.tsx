@@ -66,6 +66,7 @@ const I18nContext = createContext<I18nContextValue>({
   setLang: () => {},
   t: defaultTranslate,
   formatRelativeTime: (ts) => {
+    if (!Number.isFinite(ts)) return "";
     const diffMin = Math.max(1, Math.round((Date.now() - ts) / 60000));
     if (diffMin < 60) return `${diffMin}m ago`;
     const hrs = Math.round(diffMin / 60);
@@ -95,6 +96,7 @@ export const I18nProvider: React.FC<{
 
   const formatRelativeTime = useCallback(
     (ts: number) => {
+      if (!Number.isFinite(ts)) return "";
       const diffMin = Math.max(1, Math.round((Date.now() - ts) / 60000));
       if (diffMin < 60) return translateMessage(lang, "common.minAgo", { n: diffMin });
       const hrs = Math.round(diffMin / 60);

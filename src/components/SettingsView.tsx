@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -19,16 +19,20 @@ import {
   Upload,
 } from "lucide-react";
 import type {
+  MoonPdfData,
   ScratchpadNote,
   SheetCurrencyCode,
   WorkspaceFile,
+  WorkspaceFileKind,
   WorkspaceSettings,
 } from "../types/workspace";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
   estimateWorkspaceStorageBytes,
 } from "../services/storage";
+import { loadPdfBinary } from "../services/pdfBlobStore";
 import { triggerFileDownload } from "../utils/pdfExport";
+import { uint8ToBase64 } from "../utils/samplePdf";
 import { clampFontSize } from "../utils/fonts";
 import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { FontFamilySelect } from "./FontFamilySelect";
@@ -89,15 +93,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClearFiles, setConfirmClearFiles] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const exportingBackupRef = useRef(false);
+
+  const [timerDrafts, setTimerDrafts] = useState({
+    focus: String(settings.focusMinutes),
+    short: String(settings.shortBreakMinutes),
+    long: String(settings.longBreakMinutes),
+  });
+
+  useEffect(() => {
+    setTimerDrafts({
+      focus: String(settings.focusMinutes),
+      short: String(settings.shortBreakMinutes),
+      long: String(settings.longBreakMinutes),
+    });
+  }, [settings.focusMinutes, settings.shortBreakMinutes, settings.longBreakMinutes]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
 
   const flash = (msg: string) => {
     setStatusBanner(msg);
-    setTimeout(() => setStatusBanner((cur) => (cur === msg ? null : cur)), 3200);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setStatusBanner(null);
+    }, 3200);
   };
 
   const patch = (partial: Partial<WorkspaceSettings>) => {
     onChangeSettings({ ...settings, ...partial });
     flash(t("settings.saved"));
+  };
+
+  const handleTimerDraftChange = (
+    field: "focus" | "short" | "long",
+    settingKey: "focusMinutes" | "shortBreakMinutes" | "longBreakMinutes",
+    min: number,
+    max: number,
+    raw: string
+  ) => {
+    setTimerDrafts((prev) => ({ ...prev, [field]: raw }));
+    if (raw.trim() === "") return;
+    const num = Number(raw);
+    if (Number.isInteger(num) && num >= min && num <= max) {
+      patch({ [settingKey]: num });
+    }
+  };
+
+  const handleTimerDraftBlur = (
+    field: "focus" | "short" | "long",
+    settingKey: "focusMinutes" | "shortBreakMinutes" | "longBreakMinutes",
+    min: number,
+    max: number,
+    fallback: number
+  ) => {
+    const raw = timerDrafts[field].trim();
+    const num = Number(raw);
+    const clamped =
+      raw !== "" && Number.isFinite(num)
+        ? Math.max(min, Math.min(max, Math.round(num)))
+        : fallback;
+    setTimerDrafts((prev) => ({ ...prev, [field]: String(clamped) }));
+    if (settings[settingKey] !== clamped) {
+      patch({ [settingKey]: clamped });
+    }
   };
 
   const counts = useMemo(
@@ -112,22 +180,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [files, notes, settings]
   );
 
-  const handleExportBackup = () => {
-    const bundle = {
-      app: "Moon Workspace",
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      settings,
-      files,
-      notes,
-    };
-    const stamp = new Date().toISOString().slice(0, 10);
-    triggerFileDownload(
-      JSON.stringify(bundle, null, 2),
-      `moon-workspace-backup-${stamp}.json`,
-      "application/json"
-    );
-    flash("Downloaded full Moon workspace backup (.json)");
+  const handleExportBackup = async () => {
+    if (exportingBackupRef.current) return;
+    exportingBackupRef.current = true;
+    try {
+      const exportedFiles = await Promise.all(
+        files.map(async (f) => {
+          if (f.kind === "pdf" && f.data && typeof f.data === "object") {
+            const pdfData = f.data as MoonPdfData;
+            if (!pdfData.pdfBase64) {
+              const bytes = await loadPdfBinary(pdfData.blobKey || f.id);
+              if (bytes && bytes.byteLength > 0) {
+                return {
+                  ...f,
+                  data: {
+                    ...pdfData,
+                    pdfBase64: uint8ToBase64(bytes),
+                    byteLength: bytes.byteLength,
+                  },
+                };
+              }
+            }
+          }
+          return f;
+        })
+      );
+      const bundle = {
+        app: "Moon Workspace",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        settings,
+        files: exportedFiles,
+        notes,
+      };
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerFileDownload(
+        JSON.stringify(bundle, null, 2),
+        `moon-workspace-backup-${stamp}.json`,
+        "application/json"
+      );
+      flash("Downloaded full Moon workspace backup (.json)");
+    } catch {
+      flash("Could not export workspace backup");
+    } finally {
+      exportingBackupRef.current = false;
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -140,13 +237,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         notes?: ScratchpadNote[];
         settings?: Partial<WorkspaceSettings>;
       };
-      if (!parsed || typeof parsed !== "object") {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Invalid backup format");
+      }
+      const allowedKinds = new Set<WorkspaceFileKind>(["pdf", "doc", "slide", "sheet", "latex"]);
+      const validFiles = Array.isArray(parsed.files)
+        ? parsed.files.filter(
+            (f) =>
+              f &&
+              typeof f === "object" &&
+              typeof f.id === "string" &&
+              typeof f.name === "string" &&
+              allowedKinds.has(f.kind)
+          )
+        : undefined;
+      const validNotes = Array.isArray(parsed.notes)
+        ? parsed.notes.filter(
+            (n) =>
+              n &&
+              typeof n === "object" &&
+              typeof n.id === "string" &&
+              typeof n.text === "string"
+          )
+        : undefined;
+      const validSettings =
+        parsed.settings && typeof parsed.settings === "object" && !Array.isArray(parsed.settings)
+          ? parsed.settings
+          : undefined;
+      if (!validFiles && !validNotes && !validSettings) {
         throw new Error("Invalid backup format");
       }
       onImportBackup({
-        files: Array.isArray(parsed.files) ? parsed.files : undefined,
-        notes: Array.isArray(parsed.notes) ? parsed.notes : undefined,
-        settings: parsed.settings,
+        files: validFiles,
+        notes: validNotes,
+        settings: validSettings,
       });
       flash(`Imported workspace backup from ${file.name}`);
     } catch {
@@ -674,11 +798,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="number"
                       min={5}
                       max={90}
-                      value={settings.focusMinutes}
+                      value={timerDrafts.focus}
                       onChange={(e) =>
-                        patch({
-                          focusMinutes: Math.max(5, Math.min(90, Number(e.target.value) || 25)),
-                        })
+                        handleTimerDraftChange("focus", "focusMinutes", 5, 90, e.target.value)
+                      }
+                      onBlur={() =>
+                        handleTimerDraftBlur("focus", "focusMinutes", 5, 90, 25)
                       }
                       className="w-full rounded-xl border border-[#DDD4D4] bg-[#FAF8F8] px-3 py-2 font-mono-code text-xs font-semibold text-[#1C1917] outline-none focus:border-[#B81D24] focus:bg-white"
                     />
@@ -691,14 +816,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="number"
                       min={1}
                       max={30}
-                      value={settings.shortBreakMinutes}
+                      value={timerDrafts.short}
                       onChange={(e) =>
-                        patch({
-                          shortBreakMinutes: Math.max(
-                            1,
-                            Math.min(30, Number(e.target.value) || 5)
-                          ),
-                        })
+                        handleTimerDraftChange(
+                          "short",
+                          "shortBreakMinutes",
+                          1,
+                          30,
+                          e.target.value
+                        )
+                      }
+                      onBlur={() =>
+                        handleTimerDraftBlur("short", "shortBreakMinutes", 1, 30, 5)
                       }
                       className="w-full rounded-xl border border-[#DDD4D4] bg-[#FAF8F8] px-3 py-2 font-mono-code text-xs font-semibold text-[#1C1917] outline-none focus:border-[#B81D24] focus:bg-white"
                     />
@@ -711,14 +840,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="number"
                       min={5}
                       max={60}
-                      value={settings.longBreakMinutes}
+                      value={timerDrafts.long}
                       onChange={(e) =>
-                        patch({
-                          longBreakMinutes: Math.max(
-                            5,
-                            Math.min(60, Number(e.target.value) || 15)
-                          ),
-                        })
+                        handleTimerDraftChange("long", "longBreakMinutes", 5, 60, e.target.value)
+                      }
+                      onBlur={() =>
+                        handleTimerDraftBlur("long", "longBreakMinutes", 5, 60, 15)
                       }
                       className="w-full rounded-xl border border-[#DDD4D4] bg-[#FAF8F8] px-3 py-2 font-mono-code text-xs font-semibold text-[#1C1917] outline-none focus:border-[#B81D24] focus:bg-white"
                     />
