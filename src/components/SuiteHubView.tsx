@@ -124,7 +124,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
     e.target.value = "";
     if (!file) return;
     const lower = file.name.toLowerCase();
-    if (/\.(tex|latex|bib)$/.test(lower) && onImportLatexFile) {
+    if (/\.(tex|latex|bib|zip)$/.test(lower) && onImportLatexFile) {
       await runImport("auto", file, onImportLatexFile);
     } else if (/\.(pptx|odp|ppt|key)$/.test(lower) && onImportSlideFile) {
       await runImport("auto", file, onImportSlideFile);
@@ -247,7 +247,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
       hoverBorder: "hover:border-[#5EEAD4]",
       ctaText: "text-[#0F766E]",
       importEnabled: Boolean(onImportLatexFile),
-      importTitle: "Import .tex, .latex, or .bib document",
+      importTitle: "Import .tex, .latex, .bib, or multi-file .zip LaTeX project",
       importClass:
         "border-[#99F6E4] bg-[#F0FDFA] text-[#115E59] hover:border-[#0F766E] hover:bg-[#CCFBF1]",
       onTriggerImport: () => latexImportInputRef.current?.click(),

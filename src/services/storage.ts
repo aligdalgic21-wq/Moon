@@ -180,30 +180,46 @@ export function loadWorkspaceFiles(): WorkspaceFile[] {
 }
 
 export function saveWorkspaceFiles(files: WorkspaceFile[]): void {
-  try {
-    localStorage.setItem(FILES_KEY, JSON.stringify(files));
-  } catch {
-    // Strip inline pdfBase64 from PDFs backed by IndexedDB blobKey so annotations & file metadata always persist
-    const slim = files.map((f) => {
+  const stripInlineMedia = (list: WorkspaceFile[], stripAllPdf: boolean): WorkspaceFile[] =>
+    list.map((f) => {
       if (f.kind === "pdf" && f.data && typeof f.data === "object") {
         const pdfData = f.data as { pdfBase64?: string; blobKey?: string };
-        if (pdfData.pdfBase64 && (pdfData.blobKey || pdfData.pdfBase64.length > 200_000)) {
+        if (
+          stripAllPdf ||
+          (pdfData.pdfBase64 && (pdfData.blobKey || pdfData.pdfBase64.length > 200_000))
+        ) {
           return { ...f, data: { ...pdfData, blobKey: pdfData.blobKey || f.id, pdfBase64: "" } };
+        }
+      }
+      if (f.kind === "latex" && f.data && typeof f.data === "object") {
+        const latexData = f.data as {
+          files?: Array<{ dataUrl?: string; blobKey?: string }>;
+        };
+        if (Array.isArray(latexData.files) && latexData.files.some((af) => af.dataUrl && af.blobKey)) {
+          return {
+            ...f,
+            data: {
+              ...latexData,
+              files: latexData.files.map((af) =>
+                af.dataUrl && af.blobKey ? { ...af, dataUrl: "" } : af
+              ),
+            },
+          };
         }
       }
       return f;
     });
+
+  try {
+    localStorage.setItem(FILES_KEY, JSON.stringify(files));
+  } catch {
+    // Strip inline pdfBase64 & inline LaTeX asset dataUrls backed by IndexedDB blobKey
+    const slim = stripInlineMedia(files, false);
     try {
       localStorage.setItem(FILES_KEY, JSON.stringify(slim));
     } catch {
-      // Last-resort fallback: strip all inline pdfBase64 across every PDF while keeping blobKey intact
-      const minimal = files.map((f) => {
-        if (f.kind === "pdf" && f.data && typeof f.data === "object") {
-          const pdfData = f.data as { blobKey?: string };
-          return { ...f, data: { ...pdfData, blobKey: pdfData.blobKey || f.id, pdfBase64: "" } };
-        }
-        return f;
-      });
+      // Last-resort fallback: strip all inline pdfBase64 & backed LaTeX dataUrls while keeping blobKeys intact
+      const minimal = stripInlineMedia(files, true);
       try {
         localStorage.setItem(FILES_KEY, JSON.stringify(minimal));
       } catch {

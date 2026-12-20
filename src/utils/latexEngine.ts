@@ -1,10 +1,26 @@
-import type { MoonLatexData } from "../types/workspace";
+import type { MoonLatexData, MoonLatexProjectFile } from "../types/workspace";
 import {
   hasBuiltinPackageRuntime,
   type ExtractedLatexEnvironment,
   type ExtractedLatexMacro,
   type LoadedLatexPackageMap,
 } from "../services/latexPackageManager";
+import {
+  getCachedLatexAssetUrl,
+  isSafeDisplayImageDataUrl,
+  svgTextToSafeDataUrl,
+} from "../services/latexAssetStore";
+import {
+  extractGraphicsPaths,
+  formatBibEntryLatex,
+  getFileExtension,
+  normalizeProjectPath,
+  parseBibTeX,
+  parseCsvTable,
+  parseIncludeGraphicsOptions,
+  resolveProjectFile,
+  type BibEntry,
+} from "./latexProjectFiles";
 import {
   extractPackagePageLayout,
   formatSiunitxAngleHtml,
@@ -58,6 +74,12 @@ export interface CompiledLatexResult {
   compileMs: number;
   pageLayout: LatexPageLayout;
   activePackages: string[];
+}
+
+export interface LatexCompileOptions {
+  projectFiles?: MoonLatexProjectFile[];
+  /** Map of project file id or blobKey -> displayable data URL */
+  assetUrls?: Record<string, string>;
 }
 
 export interface LatexStarterTemplate {
@@ -1751,6 +1773,12 @@ interface CompileContext {
   labelKinds: Map<string, string>;
   labelTitles: Map<string, string>;
   bibKeys: Map<string, number>;
+  bibEntries: BibEntry[];
+  projectFiles: MoonLatexProjectFile[];
+  assetUrls: Record<string, string>;
+  graphicsPaths: string[];
+  diagnostics: LatexDiagnostic[];
+  missingFileSet: Set<string>;
   sec1: number;
   sec2: number;
   sec3: number;
@@ -1773,6 +1801,209 @@ interface CompileContext {
   title: string;
   author: string;
   date: string;
+}
+
+function recordMissingFileWarning(ctx: CompileContext, refPath: string, kindLabel: string): void {
+  const key = `${kindLabel}:${refPath}`;
+  if (ctx.missingFileSet.has(key)) return;
+  ctx.missingFileSet.add(key);
+  ctx.diagnostics.push({
+    line: 1,
+    severity: "warning",
+    message: `${kindLabel} '${refPath}' was not found in Project Files.`,
+  });
+}
+
+function resolveProjectImageUrl(file: MoonLatexProjectFile, ctx: CompileContext): string | null {
+  const fromMap = ctx.assetUrls[file.id] || (file.blobKey ? ctx.assetUrls[file.blobKey] : "");
+  if (fromMap && isSafeDisplayImageDataUrl(fromMap)) return fromMap;
+  if (getFileExtension(file.path) === "svg" && typeof file.textContent === "string" && file.textContent.trim()) {
+    return svgTextToSafeDataUrl(file.textContent);
+  }
+  if (file.dataUrl && isSafeDisplayImageDataUrl(file.dataUrl)) return file.dataUrl;
+  if (file.blobKey) {
+    const cached = getCachedLatexAssetUrl(file.blobKey);
+    if (cached && isSafeDisplayImageDataUrl(cached)) return cached;
+  }
+  return null;
+}
+
+function renderIncludeGraphicsHtml(
+  rawOpt: string,
+  rawPath: string,
+  ctx: CompileContext,
+  inline: boolean
+): string {
+  const cleanRef = rawPath.trim();
+  const file = resolveProjectFile(cleanRef, ctx.projectFiles, {
+    searchDirs: ctx.graphicsPaths,
+    defaultExts: [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".pdf", ".bmp", ".avif"],
+  });
+
+  if (!file) {
+    recordMissingFileWarning(ctx, cleanRef, "Image/figure file");
+    if (inline) {
+      return `<span class="latex-fig-missing-inline" title="Upload this file in the Files panel">[Missing image: <code>${escapeHtml(
+        cleanRef
+      )}</code>]</span>`;
+    }
+    return `<div class="latex-fig-placeholder latex-fig-missing">Image not found: <code>${escapeHtml(
+      cleanRef
+    )}</code> — upload it in the <strong>Files</strong> panel.</div>`;
+  }
+
+  if (file.kind !== "image" && file.kind !== "pdf") {
+    if (inline) {
+      return `<span class="latex-fig-missing-inline">[Unsupported graphic: <code>${escapeHtml(
+        file.path
+      )}</code>]</span>`;
+    }
+    return `<div class="latex-fig-placeholder">Attached file <code>${escapeHtml(
+      file.path
+    )}</code> (${escapeHtml(file.kind)}) cannot be rendered via <code>\\includegraphics</code>.</div>`;
+  }
+
+  const displayUrl = resolveProjectImageUrl(file, ctx);
+  if (!displayUrl) {
+    if (inline) {
+      return `<span class="latex-fig-missing-inline">[Loading <code>${escapeHtml(file.path)}</code>…]</span>`;
+    }
+    return `<div class="latex-fig-placeholder">Loading graphic asset: <code>${escapeHtml(
+      file.path
+    )}</code>…</div>`;
+  }
+
+  const opts = parseIncludeGraphicsOptions(rawOpt);
+  const styles: string[] = ["max-width:100%"];
+  if (opts.cssWidth) styles.push(`width:${opts.cssWidth}`);
+  if (opts.cssHeight) {
+    styles.push(`height:${opts.cssHeight}`);
+    styles.push(opts.keepAspectRatio !== false ? "object-fit:contain" : "object-fit:fill");
+  } else {
+    styles.push("height:auto");
+  }
+  if (opts.angle !== undefined && opts.angle !== 0) {
+    styles.push(`transform:rotate(${-opts.angle}deg)`);
+  }
+
+  const imgTag = `<img src="${escapeHtml(displayUrl)}" alt="${escapeHtml(
+    file.path
+  )}" class="latex-figure-img" style="${styles.join(";")}" />`;
+
+  if (inline) {
+    return `<span class="latex-fig-inline">${imgTag}</span>`;
+  }
+  return `<div class="latex-fig-wrap">${imgTag}</div>`;
+}
+
+function expandProjectTexInputs(
+  src: string,
+  projectFiles: MoonLatexProjectFile[],
+  diagnostics: LatexDiagnostic[],
+  stack = new Set<string>(),
+  depth = 0
+): string {
+  if (projectFiles.length === 0 || depth > 8) return src;
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    // Skip verbatim/lstlisting/minted environments untouched
+    if (src.startsWith("\\begin{", i)) {
+      const envM = /^\\begin\{(verbatim|lstlisting|minted)\}/.exec(src.slice(i));
+      if (envM) {
+        const endMarker = `\\end{${envM[1]}}`;
+        const endIdx = src.indexOf(endMarker, i + envM[0].length);
+        if (endIdx >= 0) {
+          out += src.slice(i, endIdx + endMarker.length);
+          i = endIdx + endMarker.length;
+          continue;
+        }
+      }
+    }
+
+    if (src[i] === "\\") {
+      const m = /^\\(input|include|subfile)(?![a-zA-Z])\s*\{/.exec(src.slice(i));
+      if (m) {
+        const cmd = m[1];
+        const grp = readBalancedBraces(src, i + m[0].length - 1);
+        if (grp) {
+          const refPath = grp.value.trim();
+          const resolved = resolveProjectFile(refPath, projectFiles, {
+            defaultExts: [".tex", ".latex", ".ltx"],
+          });
+          if (!resolved) {
+            diagnostics.push({
+              line: src.slice(0, i).split(/\r?\n/).length,
+              severity: "warning",
+              message: `Included file '${refPath}' was not found in Project Files.`,
+            });
+            out += `\\moonmissingfile{${refPath}}`;
+            i = grp.nextPos;
+            continue;
+          }
+          const normKey = normalizeProjectPath(resolved.path).toLowerCase();
+          if (stack.has(normKey)) {
+            diagnostics.push({
+              line: src.slice(0, i).split(/\r?\n/).length,
+              severity: "warning",
+              message: `Circular \\${cmd}{${resolved.path}} include skipped.`,
+            });
+            i = grp.nextPos;
+            continue;
+          }
+          const subRaw = resolved.textContent ?? "";
+          let subClean = stripLatexComments(subRaw);
+          // For \subfile, extract inside \begin{document}...\end{document} if present
+          if (cmd === "subfile") {
+            const bIdx = subClean.indexOf("\\begin{document}");
+            const eIdx = subClean.lastIndexOf("\\end{document}");
+            if (bIdx >= 0) {
+              subClean = subClean.slice(
+                bIdx + "\\begin{document}".length,
+                eIdx > bIdx ? eIdx : undefined
+              );
+            }
+          }
+          const nextStack = new Set(stack);
+          nextStack.add(normKey);
+          const expandedSub = expandProjectTexInputs(
+            subClean,
+            projectFiles,
+            diagnostics,
+            nextStack,
+            depth + 1
+          );
+          out += cmd === "include" ? `\n\\clearpage\n${expandedSub}\n\\clearpage\n` : `\n${expandedSub}\n`;
+          i = grp.nextPos;
+          continue;
+        }
+      }
+    }
+
+    out += src[i++];
+  }
+  return out;
+}
+
+function renderBibEntriesSection(entries: BibEntry[], ctx: CompileContext): string {
+  if (entries.length === 0) {
+    return `<section class="latex-bib"><h2 class="latex-h1">${escapeHtml(
+      ctx.pageLayout.locale.references
+    )}</h2><div class="latex-muted">No bibliography entries found in attached <code>.bib</code> files.</div></section>`;
+  }
+  const rowsHtml = entries
+    .map((entry, idx) => {
+      const num = ctx.bibKeys.get(entry.key) ?? idx + 1;
+      const formattedTex = formatBibEntryLatex(entry);
+      return `<div class="latex-bib-item"><span class="latex-bib-num">[${num}]</span><span>${renderInline(
+        formattedTex,
+        ctx
+      )}</span></div>`;
+    })
+    .join("");
+  return `<section class="latex-bib"><h2 class="latex-h1">${escapeHtml(
+    ctx.pageLayout.locale.references
+  )}</h2>${rowsHtml}</section>`;
 }
 
 function getCounterValue(ctx: CompileContext, rawName: string): number {
@@ -2006,14 +2237,31 @@ const NATIVE_RUNTIME_COMMANDS = new Set([
 
 export function compileLatexDocument(
   source: string,
-  loadedPackages: LoadedLatexPackageMap = {}
+  loadedPackages: LoadedLatexPackageMap = {},
+  options?: LatexCompileOptions
 ): CompiledLatexResult {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const projectFiles = options?.projectFiles ?? [];
+  const assetUrls = options?.assetUrls ?? {};
   const diagnostics = analyzeLatexDiagnostics(source);
 
-  // Add Overleaf-style diagnostics for any package that failed CTAN lookup
+  const localStyleNameSet = new Set<string>();
+  for (const pf of projectFiles) {
+    if (pf.kind === "style") {
+      const base = (normalizeProjectPath(pf.path).split("/").pop() || "").toLowerCase();
+      if (base.endsWith(".sty") || base.endsWith(".cls")) {
+        localStyleNameSet.add(base.replace(/\.(sty|cls)$/, ""));
+      }
+    }
+  }
+
+  // Add Overleaf-style diagnostics for any package that failed CTAN lookup (unless satisfied by a local .sty file)
   for (const rec of Object.values(loadedPackages)) {
-    if (!rec.isDependency && rec.status === "not-found") {
+    if (
+      !rec.isDependency &&
+      rec.status === "not-found" &&
+      !localStyleNameSet.has(rec.name.toLowerCase())
+    ) {
       diagnostics.push({
         line: rec.line || 1,
         severity: "warning",
@@ -2032,7 +2280,8 @@ export function compileLatexDocument(
     }
   });
 
-  const clean = stripLatexComments(source);
+  const cleanWithoutInputs = stripLatexComments(source);
+  const clean = expandProjectTexInputs(cleanWithoutInputs, projectFiles, diagnostics);
   const beginDocIdx = clean.indexOf("\\begin{document}");
   const endDocIdx = clean.lastIndexOf("\\end{document}");
 
@@ -2042,7 +2291,7 @@ export function compileLatexDocument(
       ? clean.slice(beginDocIdx + "\\begin{document}".length, endDocIdx > beginDocIdx ? endDocIdx : undefined)
       : clean;
 
-  // Collect definitions from downloaded CTAN packages first, then override with user preamble
+  // Collect definitions from downloaded CTAN packages first, then local .sty/.cls files, then user preamble
   const customColors = new Map<string, string>();
   const customOperators = new Map<string, { text: string; limits: boolean }>();
   const customTheorems = new Map<string, string>();
@@ -2091,37 +2340,62 @@ export function compileLatexDocument(
     void pkgKey;
   }
 
-  // Extract \definecolor, \colorlet, \DeclareMathOperator, \newtheorem, \newenvironment from user preamble
+  // Merge local project .sty / .cls files requested via \usepackage / \RequirePackage / \documentclass
+  const localStySources: string[] = [];
+  if (projectFiles.length > 0) {
+    const requestedLocalNames = new Set<string>();
+    const usePkgRx = /\\(?:usepackage|RequirePackage|documentclass)(?:\[[^\]]*\])?\{([^}]+)\}/g;
+    let umMatch: RegExpExecArray | null;
+    while ((umMatch = usePkgRx.exec(preamble)) !== null) {
+      for (const part of umMatch[1].split(",")) {
+        const nm = part.trim();
+        if (nm) requestedLocalNames.add(nm);
+      }
+    }
+    for (const reqName of requestedLocalNames) {
+      const styFile = resolveProjectFile(reqName, projectFiles, {
+        defaultExts: [".sty", ".cls"],
+      });
+      if (styFile && styFile.kind === "style" && styFile.textContent) {
+        localStySources.push(stripLatexComments(styFile.textContent));
+        if (!activePackages.includes(reqName)) activePackages.push(reqName);
+      }
+    }
+  }
+  const effectivePreamble =
+    localStySources.length > 0 ? `${localStySources.join("\n")}\n${preamble}` : preamble;
+
+  // Extract \definecolor, \colorlet, \DeclareMathOperator, \newtheorem, \newenvironment from local .sty + user preamble
   let pm: RegExpExecArray | null;
   const defColRx = /\\definecolor(?:\[[^\]]*\])?\{([^}]+)\}\{([^}]+)\}\{([^}]+)\}/g;
-  while ((pm = defColRx.exec(preamble)) !== null) {
+  while ((pm = defColRx.exec(effectivePreamble)) !== null) {
     const css = parseColorModelSpec(pm[2], pm[3]);
     if (css) customColors.set(pm[1].trim().toLowerCase(), css);
   }
   const colLetRx = /\\colorlet\{([^}]+)\}\{([^}]+)\}/g;
-  while ((pm = colLetRx.exec(preamble)) !== null) {
+  while ((pm = colLetRx.exec(effectivePreamble)) !== null) {
     const resolved = resolveLatexColor(pm[2], customColors);
     if (resolved) customColors.set(pm[1].trim().toLowerCase(), resolved);
   }
   const opRx = /\\DeclareMathOperator(\*?)\s*\{?\\([a-zA-Z]+)\}?\s*\{([^}]+)\}/g;
-  while ((pm = opRx.exec(preamble)) !== null) {
+  while ((pm = opRx.exec(effectivePreamble)) !== null) {
     customOperators.set(pm[2], {
       text: pm[3].replace(/\\[,;:]/g, " ").replace(/[{}]/g, "").trim(),
       limits: pm[1] === "*",
     });
   }
   const thmRx = /\\newtheorem\*?\s*\{([a-zA-Z][a-zA-Z0-9*-]*)\}\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}/g;
-  while ((pm = thmRx.exec(preamble)) !== null) {
+  while ((pm = thmRx.exec(effectivePreamble)) !== null) {
     customTheorems.set(pm[1].trim(), pm[2].trim());
   }
   const envDefRx = /\\(?:re)?newenvironment\*?\s*\{([a-zA-Z][a-zA-Z0-9*-]*)\}\s*\{/g;
-  while ((pm = envDefRx.exec(preamble)) !== null) {
+  while ((pm = envDefRx.exec(effectivePreamble)) !== null) {
     const envName = pm[1].trim();
-    const bGrp = readBalancedBraces(preamble, pm.index + pm[0].length - 1);
+    const bGrp = readBalancedBraces(effectivePreamble, pm.index + pm[0].length - 1);
     if (bGrp) {
       let cur = bGrp.nextPos;
-      while (cur < preamble.length && /\s/.test(preamble[cur])) cur++;
-      const eGrp = readBalancedBraces(preamble, cur);
+      while (cur < effectivePreamble.length && /\s/.test(effectivePreamble[cur])) cur++;
+      const eGrp = readBalancedBraces(effectivePreamble, cur);
       if (eGrp) {
         customEnvs.set(envName, {
           name: envName,
@@ -2133,15 +2407,16 @@ export function compileLatexDocument(
     }
   }
 
-  // Merge package macros + user preamble macros (user macros take precedence!)
-  const userMacros = extractMacros(preamble);
+  // Merge package macros + local .sty macros + user preamble macros (user macros take precedence!)
+  const userMacros = extractMacros(effectivePreamble);
   for (const um of userMacros) {
     pkgMacrosMap.set(um.name, um);
   }
   const allMacros = Array.from(pkgMacrosMap.values());
   body = expandMacros(body, allMacros);
 
-  const pageLayout = extractPackagePageLayout(preamble, loadedPackages, customColors);
+  const pageLayout = extractPackagePageLayout(effectivePreamble, loadedPackages, customColors);
+  const graphicsPaths = extractGraphicsPaths(clean);
   const mathRuntime: MathRuntimeContext = {
     customOperators,
     customColors,
@@ -2191,6 +2466,12 @@ export function compileLatexDocument(
     labelKinds: new Map(),
     labelTitles: new Map(),
     bibKeys: new Map(),
+    bibEntries: [],
+    projectFiles,
+    assetUrls,
+    graphicsPaths,
+    diagnostics,
+    missingFileSet: new Set(),
     sec1: 0,
     sec2: 0,
     sec3: 0,
@@ -2219,13 +2500,50 @@ export function compileLatexDocument(
     applyPreambleCounters(preamble, ctx);
   }
 
-  // Pre-index bibliography items so \cite{key} resolves before the bibliography renders
+  // Pre-index bibliography items (inline \bibitem + attached .bib files) so \cite{key} resolves everywhere
   let bibCounter = 0;
   const bibRx = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
   let bm: RegExpExecArray | null;
   while ((bm = bibRx.exec(body)) !== null) {
     bibCounter++;
     ctx.bibKeys.set(bm[1].trim(), bibCounter);
+  }
+
+  if (projectFiles.length > 0) {
+    const referencedBibFiles: MoonLatexProjectFile[] = [];
+    const seenBibIds = new Set<string>();
+    const bibRefRx = /\\(?:bibliography|addbibresource)\{([^}]+)\}/g;
+    let brm: RegExpExecArray | null;
+    while ((brm = bibRefRx.exec(clean)) !== null) {
+      for (const name of brm[1].split(",")) {
+        const trimmedName = name.trim();
+        if (!trimmedName) continue;
+        const resolved = resolveProjectFile(trimmedName, projectFiles, {
+          defaultExts: [".bib"],
+        });
+        if (resolved && !seenBibIds.has(resolved.id)) {
+          seenBibIds.add(resolved.id);
+          referencedBibFiles.push(resolved);
+        }
+      }
+    }
+    // Also index any attached .bib files so citations resolve cleanly even before adding \bibliography
+    for (const pf of projectFiles) {
+      if (pf.kind === "bib" && !seenBibIds.has(pf.id)) {
+        seenBibIds.add(pf.id);
+        referencedBibFiles.push(pf);
+      }
+    }
+    for (const bf of referencedBibFiles) {
+      const parsedEntries = parseBibTeX(bf.textContent || "");
+      for (const entry of parsedEntries) {
+        if (!ctx.bibKeys.has(entry.key)) {
+          bibCounter++;
+          ctx.bibKeys.set(entry.key, bibCounter);
+          ctx.bibEntries.push(entry);
+        }
+      }
+    }
   }
 
   let sectionCursor = 0;
@@ -2431,7 +2749,6 @@ function renderBlocks(
           cmd === "pagestyle" ||
           cmd === "thispagestyle" ||
           cmd === "bibliographystyle" ||
-          cmd === "bibliography" ||
           cmd === "addbibresource" ||
           cmd === "geometry" ||
           cmd === "newgeometry" ||
@@ -2464,12 +2781,272 @@ function renderBlocks(
           continue;
         }
 
+        if (cmd === "moonmissingfile") {
+          const grp = readBalancedBraces(src, afterCmd);
+          if (grp) {
+            flushParagraph();
+            out.push(
+              `<div class="latex-fig-placeholder latex-fig-missing">Included file not found: <code>${escapeHtml(
+                grp.value
+              )}</code> — upload or create it in the <strong>Files</strong> panel.</div>`
+            );
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "bibliography") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            const names = grp.value
+              .split(",")
+              .map((n) => n.trim())
+              .filter(Boolean);
+            const matchedEntries: BibEntry[] = [];
+            const seenKeys = new Set<string>();
+            for (const name of names) {
+              const bf = resolveProjectFile(name, ctx.projectFiles, {
+                defaultExts: [".bib"],
+              });
+              if (!bf) {
+                recordMissingFileWarning(ctx, name, "Bibliography file");
+                continue;
+              }
+              for (const entry of parseBibTeX(bf.textContent || "")) {
+                if (!seenKeys.has(entry.key)) {
+                  seenKeys.add(entry.key);
+                  matchedEntries.push(entry);
+                }
+              }
+            }
+            const toRender = matchedEntries.length > 0 ? matchedEntries : ctx.bibEntries;
+            out.push(renderBibEntriesSection(toRender, ctx));
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "printbibliography") {
+          flushParagraph();
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) cursor = cb + 1;
+          }
+          out.push(renderBibEntriesSection(ctx.bibEntries, ctx));
+          pos = cursor;
+          continue;
+        }
+
+        if (cmd === "includegraphics") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          let rawOpt = "";
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              rawOpt = src.slice(cursor + 1, cb);
+              cursor = cb + 1;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            if (paragraphBuf.trim()) {
+              // Inside a paragraph: delegate cleanly to renderInline
+              paragraphBuf += src.slice(pos, grp.nextPos);
+            } else {
+              out.push(renderIncludeGraphicsHtml(rawOpt, grp.value, ctx, false));
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "includepdf") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          let rawOpt = "";
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              rawOpt = src.slice(cursor + 1, cb);
+              cursor = cb + 1;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            const cleanRef = grp.value.trim();
+            const pdfFile = resolveProjectFile(cleanRef, ctx.projectFiles, {
+              defaultExts: [".pdf"],
+            });
+            if (!pdfFile) {
+              recordMissingFileWarning(ctx, cleanRef, "PDF file");
+              out.push(
+                `<div class="latex-fig-placeholder latex-fig-missing">PDF file not found: <code>${escapeHtml(
+                  cleanRef
+                )}</code> — upload it in the <strong>Files</strong> panel.</div>`
+              );
+            } else {
+              const displayUrl = resolveProjectImageUrl(pdfFile, ctx);
+              const pageNote = pdfFile.pageCount
+                ? ` · ${pdfFile.pageCount} page${pdfFile.pageCount === 1 ? "" : "s"}`
+                : "";
+              if (displayUrl) {
+                out.push(
+                  `<div class="latex-pdf-embed"><div class="latex-pdf-embed-bar">PDF Attachment: <code>${escapeHtml(
+                    pdfFile.path
+                  )}</code>${escapeHtml(pageNote)}${
+                    rawOpt ? ` · [${escapeHtml(rawOpt)}]` : ""
+                  }</div><img src="${escapeHtml(displayUrl)}" alt="${escapeHtml(
+                    pdfFile.path
+                  )}" class="latex-figure-img" style="max-width:100%;height:auto" /></div>`
+                );
+              } else {
+                out.push(
+                  `<div class="latex-fig-placeholder">Attached PDF: <code>${escapeHtml(
+                    pdfFile.path
+                  )}</code>${escapeHtml(pageNote)}</div>`
+                );
+              }
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "lstinputlisting" || cmd === "verbatiminput" || cmd === "inputminted") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          let optStr = "";
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              optStr = src.slice(cursor + 1, cb);
+              cursor = cb + 1;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          let lang = "";
+          if (cmd === "inputminted") {
+            const langGrp = readBalancedBraces(src, cursor);
+            if (langGrp) {
+              lang = langGrp.value.trim();
+              cursor = langGrp.nextPos;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            const cleanRef = grp.value.trim();
+            const file = resolveProjectFile(cleanRef, ctx.projectFiles);
+            if (!file) {
+              recordMissingFileWarning(ctx, cleanRef, "Code/text file");
+              out.push(
+                `<div class="latex-fig-placeholder latex-fig-missing">File not found: <code>${escapeHtml(
+                  cleanRef
+                )}</code> — upload it in the <strong>Files</strong> panel.</div>`
+              );
+            } else {
+              const lM = /language\s*=\s*([^,\]]+)/i.exec(optStr);
+              if (lM && !lang) lang = lM[1].trim();
+              const cM = /caption\s*=\s*(?:\{([^}]*)\}|([^,\]]+))/i.exec(optStr);
+              const caption = cM ? (cM[1] ?? cM[2] ?? "").trim() : file.path;
+              const flM = /firstline\s*=\s*(\d+)/i.exec(optStr);
+              const llM = /lastline\s*=\s*(\d+)/i.exec(optStr);
+              let text = file.textContent ?? "";
+              if (flM || llM) {
+                const linesArr = text.split(/\r?\n/);
+                const startIdx = flM ? Math.max(0, parseInt(flM[1], 10) - 1) : 0;
+                const endIdx = llM ? Math.min(linesArr.length, parseInt(llM[1], 10)) : linesArr.length;
+                text = linesArr.slice(startIdx, endIdx).join("\n");
+              }
+              const header = `<div class="latex-code-header"><span class="latex-code-caption">${renderInline(
+                caption,
+                ctx
+              )}</span>${
+                lang
+                  ? `<span class="latex-code-lang">${escapeHtml(lang)}</span>`
+                  : `<span class="latex-code-lang">${escapeHtml(getFileExtension(file.path) || "TEXT")}</span>`
+              }</div>`;
+              out.push(
+                `<div class="latex-code-wrap">${header}<pre class="latex-code"><code>${escapeHtml(
+                  text
+                )}</code></pre></div>`
+              );
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "csvautotabular" || cmd === "pgfplotstabletypeset") {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              cursor = cb + 1;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            const cleanRef = grp.value.trim();
+            const dataFile = resolveProjectFile(cleanRef, ctx.projectFiles, {
+              defaultExts: [".csv", ".tsv"],
+            });
+            if (!dataFile) {
+              recordMissingFileWarning(ctx, cleanRef, "Data table file");
+              out.push(
+                `<div class="latex-fig-placeholder latex-fig-missing">Table file not found: <code>${escapeHtml(
+                  cleanRef
+                )}</code> — upload it in the <strong>Files</strong> panel.</div>`
+              );
+            } else {
+              const rows = parseCsvTable(
+                dataFile.textContent || "",
+                getFileExtension(dataFile.path) === "tsv"
+              );
+              if (rows.length === 0) {
+                out.push(
+                  `<div class="latex-fig-placeholder">Empty data table: <code>${escapeHtml(
+                    dataFile.path
+                  )}</code></div>`
+                );
+              } else {
+                const trHtml = rows
+                  .map((r, rIdx) => {
+                    const tag = rIdx === 0 && rows.length > 1 ? "th" : "td";
+                    const cells = r
+                      .map((cell) => `<${tag}>${escapeHtml(cell)}</${tag}>`)
+                      .join("");
+                    return `<tr>${cells}</tr>`;
+                  })
+                  .join("");
+                out.push(
+                  `<div class="latex-table-wrap"><table class="latex-table">${trHtml}</table></div>`
+                );
+              }
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
         if (
           cmd === "singlespacing" ||
           cmd === "onehalfspacing" ||
           cmd === "doublespacing" ||
-          cmd === "appendix" ||
-          cmd === "printbibliography"
+          cmd === "appendix"
         ) {
           pos = afterCmd;
           continue;
@@ -3064,21 +3641,53 @@ function renderEnvironment(
     return `<div class="latex-table-wrap"><table class="latex-table">${trHtml.join("")}</table></div>`;
   }
 
-  // Float wrappers: table & figure
-  if (envName === "table" || envName === "figure") {
+  // minipage environment (often used for side-by-side figures)
+  if (envName === "minipage") {
+    let body = inner.trim();
+    if (body.startsWith("[")) {
+      const cb = body.indexOf("]");
+      if (cb > 0) body = body.slice(cb + 1).trimStart();
+    }
+    let widthStyle = "";
+    if (body.startsWith("{")) {
+      const wGrp = readBalancedBraces(body, 0);
+      if (wGrp) {
+        const parsed = parseIncludeGraphicsOptions(`width=${wGrp.value}`);
+        if (parsed.cssWidth) {
+          widthStyle = ` style="width:${parsed.cssWidth};max-width:100%"`;
+        }
+        body = body.slice(wGrp.nextPos);
+      }
+    }
+    return `<div class="latex-minipage"${widthStyle}>${renderBlocks(
+      body,
+      ctx,
+      findSectionLine
+    )}</div>`;
+  }
+
+  // Float wrappers: table & figure (including starred two-column table* & figure*)
+  if (
+    envName === "table" ||
+    envName === "table*" ||
+    envName === "figure" ||
+    envName === "figure*"
+  ) {
+    const baseFloat = envName.replace(/\*$/, "") as "table" | "figure";
     let body = inner.trim();
     if (body.startsWith("[")) {
       const cb = body.indexOf("]");
       if (cb > 0) body = body.slice(cb + 1);
     }
     let captionHtml = "";
-    const capIdx = body.indexOf("\\caption{");
-    if (capIdx >= 0) {
-      const grp = readBalancedBraces(body, capIdx + "\\caption".length);
+    const capMatch = /\\caption(?:\s*\[[^\]]*\])?\s*\{/.exec(body);
+    if (capMatch) {
+      const braceStart = capMatch.index + capMatch[0].length - 1;
+      const grp = readBalancedBraces(body, braceStart);
       if (grp) {
-        const num = envName === "figure" ? ++ctx.figCount : ++ctx.tblCount;
+        const num = baseFloat === "figure" ? ++ctx.figCount : ++ctx.tblCount;
         const prefix =
-          envName === "figure"
+          baseFloat === "figure"
             ? `${ctx.pageLayout.locale.figure} ${num}`
             : `${ctx.pageLayout.locale.table} ${num}`;
         captionHtml = `<figcaption class="latex-caption"><strong>${escapeHtml(prefix)}:</strong> ${renderInline(
@@ -3089,17 +3698,13 @@ function renderEnvironment(
         if (lblM) {
           const lKey = lblM[1].trim();
           ctx.labels.set(lKey, String(num));
-          ctx.labelKinds.set(lKey, envName);
+          ctx.labelKinds.set(lKey, baseFloat);
         }
-        body = body.slice(0, capIdx) + body.slice(grp.nextPos);
+        body = body.slice(0, capMatch.index) + body.slice(grp.nextPos);
       }
     }
     body = body.replace(/\\label\{[^}]+\}/g, "");
-    // Render \includegraphics as a clean academic figure frame
-    body = body.replace(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g, (_, fname: string) => {
-      return `<div class="latex-fig-placeholder">Figure asset: <code>${escapeHtml(fname)}</code></div>`;
-    });
-    return `<figure class="latex-float latex-float-${envName}">${renderBlocks(
+    return `<figure class="latex-float latex-float-${baseFloat}">${renderBlocks(
       body,
       ctx,
       findSectionLine
@@ -3496,6 +4101,37 @@ function renderInline(src: string, ctx: CompileContext): string {
           if (codeGrp) {
             out += `<code class="latex-inline-code">${escapeHtml(codeGrp.value)}</code>`;
             i = codeGrp.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "includegraphics") {
+          let cursor = after;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          let rawOpt = "";
+          if (src[cursor] === "[") {
+            const cb = src.indexOf("]", cursor);
+            if (cb > cursor) {
+              rawOpt = src.slice(cursor + 1, cb);
+              cursor = cb + 1;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
+          const grpImg = readBalancedBraces(src, cursor);
+          if (grpImg) {
+            out += renderIncludeGraphicsHtml(rawOpt, grpImg.value, ctx, true);
+            i = grpImg.nextPos;
+            continue;
+          }
+        }
+
+        if (cmd === "moonmissingfile") {
+          const grpMiss = readBalancedBraces(src, after);
+          if (grpMiss) {
+            out += `<span class="latex-fig-missing-inline">[Missing file: <code>${escapeHtml(
+              grpMiss.value
+            )}</code>]</span>`;
+            i = grpMiss.nextPos;
             continue;
           }
         }

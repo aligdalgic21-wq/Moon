@@ -503,8 +503,12 @@ const TOOL_MANUALS: Record<ManualToolId, ToolManualContent> = {
             detail: "Predicts LaTeX commands, environments, math symbols, counters, labels, citations, and repeated document terms as inline ghost text—press Tab to accept, Alt+] to cycle, or Ctrl+Right to accept word by word.",
           },
           {
-            label: "Export .tex, HTML & MoonPDF",
-            detail: "Download raw .tex or standalone multi-page .html, export to PDF from the File tab, or hand off directly into MoonPDF for stylus annotations.",
+            label: "Project Files, Images & Multi-File Projects",
+            detail: "Open the Files sidebar (or paste/drop images directly into the editor) to attach PNG, JPG, WebP, SVG, GIF, PDF, .bib, .tex, .sty, .csv, or source code files. Reference them with \\includegraphics[width=0.8\\textwidth]{images/fig.png}, \\input{sections/intro}, \\bibliography{refs}, \\lstinputlisting{script.py}, \\csvautotabular{data.csv}, or \\includepdf{appendix.pdf} — all rendered live and embedded into PDF, HTML, and .zip exports.",
+          },
+          {
+            label: "Export .tex, Project .zip, HTML & MoonPDF",
+            detail: "Download raw .tex, a full multi-file .zip archive (Overleaf-compatible), standalone multi-page .html, or PDF with embedded figures, or hand off directly into MoonPDF for stylus annotations.",
           },
         ],
       },

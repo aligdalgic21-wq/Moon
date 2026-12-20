@@ -15,10 +15,29 @@ import {
 import type {
   MoonDocData,
   MoonLatexData,
+  MoonLatexProjectFile,
   MoonSlideDeckData,
   PdfAnnotation,
   PdfPageSpec,
 } from "../types/workspace";
+import {
+  bytesToDataUrl,
+  dataUrlToBytes,
+  loadLatexAssetBytes,
+  svgTextToSafeDataUrl,
+} from "../services/latexAssetStore";
+import {
+  extractGraphicsPaths,
+  formatBibEntryLatex,
+  getFileExtension,
+  normalizeProjectPath,
+  parseBibTeX,
+  parseCsvTable,
+  parseIncludeGraphicsOptions,
+  resolveProjectFile,
+  type BibEntry,
+} from "./latexProjectFiles";
+import { hasValidPdfHeader } from "./pdfjsConfig";
 import {
   computePressureWidth,
   getDefaultPenOpacity,
@@ -993,6 +1012,62 @@ export async function exportMoonSlideToPdf(
   return pdfDoc.save();
 }
 
+function isPngBytes(b: Uint8Array): boolean {
+  return b.byteLength >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+}
+
+function isJpegBytes(b: Uint8Array): boolean {
+  return b.byteLength >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+}
+
+async function rasterizeDataUrlToPngBytes(dataUrl: string): Promise<Uint8Array | null> {
+  if (typeof document === "undefined" || typeof Image === "undefined") return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = Math.max(1, Math.min(2400, img.naturalWidth || 800));
+        const h = Math.max(1, Math.min(2400, img.naturalHeight || 600));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const parsed = dataUrlToBytes(canvas.toDataURL("image/png"));
+        resolve(parsed?.bytes ?? null);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+async function resolveProjectFileRawBytes(
+  file: MoonLatexProjectFile
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  if (file.blobKey) {
+    const rec = await loadLatexAssetBytes(file.blobKey);
+    if (rec && rec.bytes.byteLength > 0) return rec;
+  }
+  if (file.dataUrl) {
+    const parsed = dataUrlToBytes(file.dataUrl);
+    if (parsed && parsed.bytes.byteLength > 0) return parsed;
+  }
+  if (getFileExtension(file.path) === "svg" && file.textContent) {
+    return {
+      bytes: new TextEncoder().encode(file.textContent),
+      mimeType: "image/svg+xml",
+    };
+  }
+  return null;
+}
+
 export async function exportMoonLatexToPdf(
   title: string,
   latexData: MoonLatexData
@@ -1012,6 +1087,7 @@ export async function exportMoonLatexToPdf(
   const ink = rgb(0.08, 0.09, 0.12);
   const accent = rgb(0.05, 0.46, 0.43);
   const muted = rgb(0.4, 0.44, 0.5);
+  const projectFiles = latexData.files ?? [];
 
   let pageNum = 0;
   let page: PDFPage = pdfDoc.addPage([pageW, pageH]);
@@ -1086,7 +1162,44 @@ export async function exportMoonLatexToPdf(
       .join("\n");
   };
 
-  const cleanSrc = stripLatexCommentsPdf(src);
+  const expandPdfInputs = (
+    input: string,
+    stack = new Set<string>(),
+    depth = 0
+  ): string => {
+    if (projectFiles.length === 0 || depth > 8) return input;
+    return input.replace(/\\(input|include|subfile)\s*\{([^}]+)\}/g, (full, cmd: string, ref: string) => {
+      const target = resolveProjectFile(ref.trim(), projectFiles, {
+        defaultExts: [".tex", ".latex", ".ltx"],
+      });
+      if (!target || target.textContent === undefined) return full;
+      const key = normalizeProjectPath(target.path).toLowerCase();
+      if (stack.has(key)) return "";
+      const nextStack = new Set(stack);
+      nextStack.add(key);
+      const subClean = stripLatexCommentsPdf(target.textContent);
+      const expanded = expandPdfInputs(subClean, nextStack, depth + 1);
+      return cmd === "include" ? `\n\\clearpage\n${expanded}\n\\clearpage\n` : `\n${expanded}\n`;
+    });
+  };
+
+  const cleanSrc = expandPdfInputs(stripLatexCommentsPdf(src));
+  const graphicsPaths = extractGraphicsPaths(cleanSrc);
+
+  // Collect BibTeX entries from attached .bib files
+  const allBibEntries: BibEntry[] = [];
+  const bibKeyNums = new Map<string, number>();
+  let bibSeq = 0;
+  for (const pf of projectFiles) {
+    if (pf.kind !== "bib" || !pf.textContent) continue;
+    for (const entry of parseBibTeX(pf.textContent)) {
+      if (!bibKeyNums.has(entry.key)) {
+        bibSeq++;
+        bibKeyNums.set(entry.key, bibSeq);
+        allBibEntries.push(entry);
+      }
+    }
+  }
   const PDF_THANKS_SYMBOLS = ["*", "†", "‡", "§", "¶", "||", "**", "††", "‡‡"];
   const getThanksMark = (n: number) =>
     n >= 1 && n <= PDF_THANKS_SYMBOLS.length ? PDF_THANKS_SYMBOLS[n - 1] : String(n);
@@ -1110,7 +1223,13 @@ export async function exportMoonLatexToPdf(
         .replace(/\\emph\{([^}]*)\}/g, "$1")
         .replace(/\\texttt\{([^}]*)\}/g, "$1")
         .replace(/\\underline\{([^}]*)\}/g, "$1")
-        .replace(/\\cite\{([^}]*)\}/g, "[$1]")
+        .replace(/\\(?:cite[pt]?|parencite|textcite|autocite)(?:\[[^\]]*\])?\{([^}]*)\}/g, (_, keys: string) => {
+          const resolved = keys
+            .split(",")
+            .map((k) => String(bibKeyNums.get(k.trim()) ?? k.trim()))
+            .join(", ");
+          return `[${resolved}]`;
+        })
         .replace(/\\ref\{([^}]*)\}/g, "[$1]")
         .replace(/\\eqref\{([^}]*)\}/g, "($1)")
         .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1)/($2)")
@@ -1277,8 +1396,108 @@ export async function exportMoonLatexToPdf(
   let secNum = 0;
   let subSecNum = 0;
   let subSubSecNum = 0;
+  let figNum = 0;
+  let tblNum = 0;
+  let activeFloatKind: "figure" | "table" | null = null;
   let inMathBlock = false;
   let inCodeBlock = false;
+
+  const drawEmbeddedProjectGraphic = async (rawOpt: string, rawPath: string) => {
+    const file = resolveProjectFile(rawPath.trim(), projectFiles, {
+      searchDirs: graphicsPaths,
+      defaultExts: [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".pdf", ".bmp", ".avif"],
+    });
+    if (!file) {
+      drawCenteredWrapped(`[Missing figure: ${sanitizePdfText(rawPath.trim())}]`, 9.5, fontItalic, muted);
+      y -= 4;
+      return;
+    }
+
+    const opts = parseIncludeGraphicsOptions(rawOpt);
+    const maxAvailH = Math.max(120, pageH - margin * 2 - 44);
+    const resolved = await resolveProjectFileRawBytes(file);
+    if (!resolved) {
+      drawCenteredWrapped(`[Graphic asset: ${sanitizePdfText(file.path)}]`, 9.5, fontItalic, muted);
+      y -= 4;
+      return;
+    }
+
+    const computeDrawBox = (natW: number, natH: number) => {
+      const safeNatW = Math.max(1, natW);
+      const safeNatH = Math.max(1, natH);
+      let drawW = opts.widthPt
+        ? Math.min(maxW, opts.widthPt)
+        : opts.widthFraction
+        ? maxW * opts.widthFraction
+        : opts.scale
+        ? Math.min(maxW, safeNatW * opts.scale * 0.75)
+        : Math.min(maxW * 0.85, safeNatW * 0.75);
+      let drawH = opts.heightPt
+        ? Math.min(maxAvailH, opts.heightPt)
+        : (drawW / safeNatW) * safeNatH;
+      if (opts.heightPt && !opts.widthPt && !opts.widthFraction) {
+        drawW = (drawH / safeNatH) * safeNatW;
+      }
+      if (drawW > maxW) {
+        const s = maxW / drawW;
+        drawW *= s;
+        drawH *= s;
+      }
+      if (drawH > maxAvailH) {
+        const s = maxAvailH / drawH;
+        drawW *= s;
+        drawH *= s;
+      }
+      return { drawW: Math.max(24, drawW), drawH: Math.max(24, drawH) };
+    };
+
+    try {
+      // Embed vector PDF page directly if the attached file is a PDF
+      if (file.kind === "pdf" && hasValidPdfHeader(resolved.bytes)) {
+        const pageIdx = Math.max(0, (opts.page ?? 1) - 1);
+        const [embeddedPdfPage] = await pdfDoc.embedPdf(resolved.bytes, [pageIdx]);
+        if (embeddedPdfPage) {
+          const { drawW, drawH } = computeDrawBox(embeddedPdfPage.width, embeddedPdfPage.height);
+          ensureSpace(drawH + 12);
+          const x = margin + (maxW - drawW) / 2;
+          page.drawPage(embeddedPdfPage, { x, y: y - drawH, width: drawW, height: drawH });
+          y -= drawH + 10;
+          return;
+        }
+      }
+
+      // Embed raster image (PNG / JPEG directly, or convert WebP/GIF/SVG/BMP/AVIF via canvas)
+      let embeddedImg = null;
+      if (isPngBytes(resolved.bytes)) {
+        embeddedImg = await pdfDoc.embedPng(resolved.bytes);
+      } else if (isJpegBytes(resolved.bytes)) {
+        embeddedImg = await pdfDoc.embedJpg(resolved.bytes);
+      } else {
+        const dataUrl =
+          getFileExtension(file.path) === "svg" && file.textContent
+            ? svgTextToSafeDataUrl(file.textContent)
+            : bytesToDataUrl(resolved.bytes, resolved.mimeType);
+        const pngBytes = await rasterizeDataUrlToPngBytes(dataUrl);
+        if (pngBytes && isPngBytes(pngBytes)) {
+          embeddedImg = await pdfDoc.embedPng(pngBytes);
+        }
+      }
+
+      if (embeddedImg) {
+        const { drawW, drawH } = computeDrawBox(embeddedImg.width, embeddedImg.height);
+        ensureSpace(drawH + 12);
+        const x = margin + (maxW - drawW) / 2;
+        page.drawImage(embeddedImg, { x, y: y - drawH, width: drawW, height: drawH });
+        y -= drawH + 10;
+        return;
+      }
+    } catch {
+      // fall through to clean placeholder label
+    }
+
+    drawCenteredWrapped(`[Figure: ${sanitizePdfText(file.path)}]`, 9.5, fontItalic, muted);
+    y -= 4;
+  };
 
   const applyPdfCounterLine = (line: string): boolean => {
     const setM = /^\\(setcounter|addtocounter)\s*\{([^}]+)\}\s*\{([^}]+)\}/.exec(line);
@@ -1387,14 +1606,110 @@ export async function exportMoonLatexToPdf(
       y -= 6;
       continue;
     }
-    if (/^\\(maketitle|tableofcontents|documentclass|usepackage|title|author|date|pagestyle|thispagestyle|geometry|setlength)\b/.test(trimmed)) {
+    if (/^\\(maketitle|tableofcontents|documentclass|usepackage|RequirePackage|title|author|date|pagestyle|thispagestyle|geometry|setlength|graphicspath|addbibresource|bibliographystyle)\b/.test(trimmed)) {
       continue;
     }
-    if (applyPdfCounterLine(trimmed)) {
+    const lineNoCenter = trimmed.replace(/^\\centering\s*/, "");
+    if (!lineNoCenter) {
       continue;
     }
-    if (/^\\(newpage|clearpage|cleardoublepage|pagebreak)(?:\[[^\]]*\])?\b/.test(trimmed)) {
+    if (applyPdfCounterLine(lineNoCenter)) {
+      continue;
+    }
+    if (/^\\(newpage|clearpage|cleardoublepage|pagebreak)(?:\[[^\]]*\])?\b/.test(lineNoCenter)) {
       startExplicitNewPage();
+      continue;
+    }
+    if (/^\\begin\{(figure|table)\*?\}/.test(lineNoCenter)) {
+      activeFloatKind = lineNoCenter.includes("figure") ? "figure" : "table";
+      continue;
+    }
+    if (/^\\end\{(figure|table)\*?\}/.test(lineNoCenter)) {
+      activeFloatKind = null;
+      y -= 6;
+      continue;
+    }
+    const imgMatch = /\\includegraphics(?:\[([^\]]*)\])?\s*\{([^}]+)\}/.exec(lineNoCenter);
+    if (imgMatch) {
+      await drawEmbeddedProjectGraphic(imgMatch[1] || "", imgMatch[2]);
+      const restAfterImg = stripInlineLatex(
+        extractNotes(lineNoCenter.replace(imgMatch[0], "").trim(), false)
+      );
+      if (restAfterImg) drawWrapped(restAfterImg, 10.5, fontRegular, ink);
+      continue;
+    }
+    const incPdfMatch = /\\includepdf(?:\[([^\]]*)\])?\s*\{([^}]+)\}/.exec(lineNoCenter);
+    if (incPdfMatch) {
+      await drawEmbeddedProjectGraphic(incPdfMatch[1] || "width=0.95\\textwidth", incPdfMatch[2]);
+      continue;
+    }
+    const lstInputMatch = /^\\(?:lstinputlisting|verbatiminput\*?)(?:\[([^\]]*)\])?\s*\{([^}]+)\}/.exec(lineNoCenter);
+    if (lstInputMatch) {
+      const codeFile = resolveProjectFile(lstInputMatch[2].trim(), projectFiles);
+      if (codeFile && codeFile.textContent !== undefined) {
+        drawWrapped(sanitizePdfText(codeFile.path), 9.5, fontBold, accent, 8);
+        for (const cl of codeFile.textContent.split(/\r?\n/).slice(0, 120)) {
+          drawWrapped(sanitizePdfText(cl) || " ", 8.8, fontMono, ink, 12);
+        }
+        y -= 6;
+      }
+      continue;
+    }
+    const csvMatch = /^\\(?:csvautotabular|pgfplotstabletypeset)(?:\[[^\]]*\])?\s*\{([^}]+)\}/.exec(lineNoCenter);
+    if (csvMatch) {
+      const csvFile = resolveProjectFile(csvMatch[1].trim(), projectFiles, {
+        defaultExts: [".csv", ".tsv"],
+      });
+      if (csvFile && csvFile.textContent) {
+        const rows = parseCsvTable(csvFile.textContent, getFileExtension(csvFile.path) === "tsv");
+        rows.forEach((row, rIdx) => {
+          drawWrapped(
+            sanitizePdfText(row.join("  |  ")),
+            9.5,
+            rIdx === 0 && rows.length > 1 ? fontBold : fontRegular,
+            ink,
+            8
+          );
+        });
+        y -= 6;
+      }
+      continue;
+    }
+    const bibCmdMatch = /^\\(?:bibliography\s*\{([^}]+)\}|printbibliography(?:\[[^\]]*\])?)/.exec(lineNoCenter);
+    if (bibCmdMatch) {
+      let entriesToDraw = allBibEntries;
+      if (bibCmdMatch[1]) {
+        const picked: BibEntry[] = [];
+        for (const name of bibCmdMatch[1].split(",")) {
+          const bf = resolveProjectFile(name.trim(), projectFiles, { defaultExts: [".bib"] });
+          if (bf?.textContent) picked.push(...parseBibTeX(bf.textContent));
+        }
+        if (picked.length > 0) entriesToDraw = picked;
+      }
+      if (entriesToDraw.length > 0) {
+        y -= 8;
+        drawWrapped("References", 14, fontBold, ink);
+        y -= 4;
+        entriesToDraw.forEach((entry, idx) => {
+          const num = bibKeyNums.get(entry.key) ?? idx + 1;
+          const txt = stripInlineLatex(formatBibEntryLatex(entry));
+          drawWrapped(`[${num}] ${txt}`, 9.8, fontRegular, ink, 10);
+        });
+      }
+      continue;
+    }
+    const capMatch = /^\\caption(?:\[[^\]]*\])?\s*\{/.exec(lineNoCenter);
+    if (capMatch) {
+      const grp = readBalancedBracesPdf(lineNoCenter, capMatch[0].length - 1);
+      if (grp) {
+        const prefix =
+          activeFloatKind === "table"
+            ? `Table ${++tblNum}: `
+            : `Figure ${++figNum}: `;
+        const capTxt = stripInlineLatex(extractNotes(grp.value, false));
+        drawCenteredWrapped(`${prefix}${capTxt}`, 9.5, fontItalic, muted, 1.35);
+        y -= 4;
+      }
       continue;
     }
     if (/^\\begin\{(verbatim|lstlisting)\}/.test(trimmed)) {

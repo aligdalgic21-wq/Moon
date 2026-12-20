@@ -474,9 +474,102 @@
   border: 1.5px dashed #94a3b8;
   border-radius: 8px;
   background: #f8fafc;
-  padding: 1.5rem;
+  padding: 1.25rem;
   color: #475569;
   font-size: 0.9em;
+  text-align: center;
+}
+
+.moon-latex-paper .latex-fig-missing {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.moon-latex-paper .latex-fig-missing-inline {
+  display: inline-block;
+  border: 1px dashed #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.84em;
+}
+
+.moon-latex-paper .latex-fig-wrap {
+  margin: 0.75rem 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.moon-latex-paper .latex-figure-img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.moon-latex-paper .latex-fig-inline {
+  display: inline-flex;
+  vertical-align: middle;
+  margin: 0 0.2rem;
+}
+
+.moon-latex-paper .latex-pdf-embed {
+  margin: 1rem 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+  text-align: center;
+}
+
+.moon-latex-paper .latex-pdf-embed-bar {
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f1f5f9;
+  font-size: 0.8em;
+  color: #475569;
+  text-align: left;
+}
+
+.moon-latex-paper .latex-minipage {
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  padding: 0 0.35rem;
+}
+
+.moon-latex-paper .latex-code-wrap {
+  margin: 0.9rem 0;
+}
+
+.moon-latex-paper .latex-code-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.35rem 0.85rem;
+  background-color: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  font-size: 0.82em;
+  color: #334155;
+}
+
+.moon-latex-paper .latex-code-header + .latex-code {
+  margin-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.moon-latex-paper .latex-code-lang {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.85em;
+  font-weight: 700;
+  color: #0f766e;
+  text-transform: uppercase;
 }
 
 .moon-latex-paper .latex-code {

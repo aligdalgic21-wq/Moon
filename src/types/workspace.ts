@@ -339,6 +339,37 @@ export interface MoonSheetWorkbookData {
   tabs: MoonSheetTab[];
 }
 
+export type LatexProjectFileKind =
+  | "image"
+  | "tex"
+  | "bib"
+  | "style"
+  | "code"
+  | "data"
+  | "pdf"
+  | "other";
+
+export interface MoonLatexProjectFile {
+  id: string;
+  /** Relative project path, e.g. "images/figure1.png", "references.bib", "sections/intro.tex" */
+  path: string;
+  kind: LatexProjectFileKind;
+  mimeType: string;
+  size: number;
+  updatedAt: number;
+  /** UTF-8 text content for text-based files (.tex, .bib, .sty, .cls, .csv, code, .txt, .svg) */
+  textContent?: string;
+  /** Inline data URL for small images/PDF previews (cleared in localStorage if large, backed by blobKey) */
+  dataUrl?: string;
+  /** IndexedDB binary key in latexAssetStore for images, PDFs, and binary attachments */
+  blobKey?: string;
+  /** Natural pixel dimensions for images / PDF page 1 preview */
+  width?: number;
+  height?: number;
+  /** Page count when kind === "pdf" */
+  pageCount?: number;
+}
+
 export interface MoonLatexData {
   source: string;
   templateId?: string;
@@ -347,6 +378,8 @@ export interface MoonLatexData {
   theme: "classic" | "modern" | "academic-serif";
   showLineNumbers?: boolean;
   wordWrap?: boolean;
+  /** Attached project files (images, .tex subfiles, .bib, .sty, .csv, code, .pdf, etc.) */
+  files?: MoonLatexProjectFile[];
 }
 
 export interface PdfStrokePoint {

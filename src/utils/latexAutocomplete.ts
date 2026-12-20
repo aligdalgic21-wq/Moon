@@ -1,8 +1,15 @@
+import type { MoonLatexProjectFile } from "../types/workspace";
 import {
   BUILTIN_LATEX_PACKAGES,
   getAllCachedLatexPackages,
   type LoadedLatexPackageMap,
 } from "../services/latexPackageManager";
+import {
+  formatBytesShort,
+  getFileExtension,
+  normalizeProjectPath,
+  parseBibTeX,
+} from "./latexProjectFiles";
 
 export type LatexCompletionKind =
   | "command"
@@ -15,7 +22,8 @@ export type LatexCompletionKind =
   | "color"
   | "snippet"
   | "word"
-  | "structure";
+  | "structure"
+  | "file";
 
 export interface LatexPrediction {
   id: string;
@@ -252,7 +260,17 @@ const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: "and", template: " $0", detail: "Separate multiple authors in \\author", mode: "any", kind: "command", priority: 76 },
   { name: "item", template: " $0", detail: "List item", mode: "text", kind: "command", priority: 94 },
   { name: "bibitem", template: "{$1} $0", detail: "Bibliography entry", mode: "text", kind: "citation", priority: 78 },
-  { name: "includegraphics", template: "[width=0.8\\textwidth]{$1}$0", detail: "Insert figure graphic", mode: "text", kind: "command", priority: 82 },
+  { name: "includegraphics", template: "[width=0.8\\textwidth]{$1}$0", detail: "Insert figure image or PDF", mode: "text", kind: "file", priority: 86 },
+  { name: "graphicspath", template: "{{$1/}}$0", detail: "Set image search folders", mode: "preamble", kind: "file", priority: 80 },
+  { name: "input", template: "{$1}$0", detail: "Include another .tex file", mode: "any", kind: "file", priority: 85 },
+  { name: "include", template: "{$1}$0", detail: "Include chapter .tex (with page break)", mode: "text", kind: "file", priority: 82 },
+  { name: "bibliography", template: "{$1}$0", detail: "Render BibTeX .bib references", mode: "text", kind: "citation", priority: 84 },
+  { name: "addbibresource", template: "{$1}$0", detail: "Attach .bib bibliography file", mode: "preamble", kind: "citation", priority: 82 },
+  { name: "printbibliography", template: "\n$0", detail: "Print attached .bib references", mode: "text", kind: "citation", priority: 80 },
+  { name: "lstinputlisting", template: "[language=$1]{$2}$0", detail: "Include code file listing", mode: "text", kind: "file", priority: 78 },
+  { name: "verbatiminput", template: "{$1}$0", detail: "Include plain text file verbatim", mode: "text", kind: "file", priority: 74 },
+  { name: "csvautotabular", template: "{$1}$0", detail: "Render .csv file as table", mode: "text", kind: "file", priority: 76 },
+  { name: "includepdf", template: "[pages=1]{$1}$0", detail: "Embed attached PDF page", mode: "text", kind: "file", priority: 76 },
   { name: "vspace", template: "{$1}$0", detail: "Vertical spacing", mode: "text", kind: "command", priority: 74 },
   { name: "hspace", template: "{$1}$0", detail: "Horizontal spacing", mode: "any", kind: "command", priority: 72 },
   { name: "hline", template: "\n$0", detail: "Horizontal table rule", mode: "text", kind: "command", priority: 82 },
@@ -657,7 +675,10 @@ function buildEnvironmentBodySnippet(envName: string, indent: string): {
  * Scan the LaTeX document once per edit to collect labels, citations, custom macros,
  * command/environment frequencies, recurring math subscript patterns, and domain words.
  */
-export function buildLatexDocumentIndex(source: string): LatexDocumentIndex {
+export function buildLatexDocumentIndex(
+  source: string,
+  projectFiles?: MoonLatexProjectFile[]
+): LatexDocumentIndex {
   const labelsSet = new Set<string>();
   const bibSet = new Set<string>();
   const macros: Array<{ name: string; argCount: number }> = [];
@@ -698,6 +719,36 @@ export function buildLatexDocumentIndex(source: string): LatexDocumentIndex {
   const macroRx = /\\(?:re)?newcommand\*?\s*\{\\([a-zA-Z]+)\}(?:\[(\d+)\])?/g;
   while ((m = macroRx.exec(clean)) !== null) {
     macros.push({ name: m[1], argCount: m[2] ? parseInt(m[2], 10) : 0 });
+  }
+
+  // Also index labels, macros, and BibTeX keys from attached project files
+  if (projectFiles && projectFiles.length > 0) {
+    for (const pf of projectFiles) {
+      if (!pf.textContent) continue;
+      if (pf.kind === "bib") {
+        for (const entry of parseBibTeX(pf.textContent)) {
+          if (entry.key) bibSet.add(entry.key);
+        }
+      } else if (pf.kind === "tex" || pf.kind === "style") {
+        const subLblRx = /\\label\{([^}]+)\}/g;
+        let sm: RegExpExecArray | null;
+        while ((sm = subLblRx.exec(pf.textContent)) !== null) {
+          const key = sm[1].trim();
+          if (key) labelsSet.add(key);
+        }
+        const subBibRx = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
+        while ((sm = subBibRx.exec(pf.textContent)) !== null) {
+          const key = sm[1].trim();
+          if (key) bibSet.add(key);
+        }
+        const subMacRx = /\\(?:re)?newcommand\*?\s*\{\\([a-zA-Z]+)\}(?:\[(\d+)\])?/g;
+        while ((sm = subMacRx.exec(pf.textContent)) !== null) {
+          if (!macros.some((x) => x.name === sm![1])) {
+            macros.push({ name: sm[1], argCount: sm[2] ? parseInt(sm[2], 10) : 0 });
+          }
+        }
+      }
+    }
   }
 
   const pkgRx = /\\usepackage(?:\[[^\]]*\])?\{([^}]+)\}/g;
@@ -933,7 +984,8 @@ export function getLatexPredictions(
   source: string,
   cursorPos: number,
   index: LatexDocumentIndex,
-  loadedPackages?: LoadedLatexPackageMap
+  loadedPackages?: LoadedLatexPackageMap,
+  projectFiles?: MoonLatexProjectFile[]
 ): LatexPrediction[] {
   const ctx = analyzeCursor(source, cursorPos);
   if (ctx.inComment) return [];
@@ -1170,8 +1222,168 @@ export function getLatexPredictions(
     return sortAndDedupe(results);
   }
 
-  // 6. Inside `\cite{<prefix>` -> document `\bibitem{...}` keys
-  const citeArgM = /\\cite\{(?:[^}]*,\s*)?([^},]*)$/.exec(ctx.currentLineBefore);
+  // 5b. Inside file-referencing commands -> attached project files!
+  if (projectFiles && projectFiles.length > 0) {
+    const imgArgM = /\\includegraphics(?:\[[^\]]*\])?\{([^}]*)$/.exec(ctx.currentLineBefore);
+    if (imgArgM) {
+      const prefix = imgArgM[1];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        if (pf.kind !== "image" && pf.kind !== "pdf") continue;
+        const p = normalizeProjectPath(pf.path);
+        if (!p.toLowerCase().startsWith(lowerPrefix)) continue;
+        const remaining = p.slice(prefix.length);
+        const dimNote = pf.width && pf.height ? `${pf.width}×${pf.height}` : formatBytesShort(pf.size);
+        results.push({
+          id: `file-img-${pf.id}`,
+          label: p,
+          detail: pf.kind === "pdf" ? `PDF · ${dimNote}` : `Image · ${dimNote}`,
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: pf.kind === "image" ? 135 : 125,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+
+    const texArgM = /\\(input|include|subfile)\{([^}]*)$/.exec(ctx.currentLineBefore);
+    if (texArgM) {
+      const prefix = texArgM[2];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        if (pf.kind !== "tex") continue;
+        const p = normalizeProjectPath(pf.path);
+        const noExt = p.replace(/\.tex$/i, "");
+        const candidate = p.toLowerCase().startsWith(lowerPrefix)
+          ? p
+          : noExt.toLowerCase().startsWith(lowerPrefix)
+          ? noExt
+          : null;
+        if (!candidate) continue;
+        const remaining = candidate.slice(prefix.length);
+        results.push({
+          id: `file-tex-${pf.id}`,
+          label: candidate,
+          detail: "Project .tex file",
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: 132,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+
+    const bibFileM = /\\(bibliography|addbibresource)\{(?:[^}]*,\s*)?([^},]*)$/.exec(
+      ctx.currentLineBefore
+    );
+    if (bibFileM) {
+      const cmd = bibFileM[1];
+      const prefix = bibFileM[2];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        if (pf.kind !== "bib") continue;
+        const p = normalizeProjectPath(pf.path);
+        const suggested = cmd === "bibliography" ? p.replace(/\.bib$/i, "") : p;
+        if (!suggested.toLowerCase().startsWith(lowerPrefix)) continue;
+        const remaining = suggested.slice(prefix.length);
+        results.push({
+          id: `file-bib-${pf.id}`,
+          label: suggested,
+          detail: "BibTeX file",
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: 132,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+
+    const codeFileM =
+      /\\(?:lstinputlisting(?:\[[^\]]*\])?|verbatiminput\*?|inputminted(?:\[[^\]]*\])?\{[^}]*\})\{([^}]*)$/.exec(
+        ctx.currentLineBefore
+      );
+    if (codeFileM) {
+      const prefix = codeFileM[1];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        if (pf.textContent === undefined) continue;
+        const p = normalizeProjectPath(pf.path);
+        if (!p.toLowerCase().startsWith(lowerPrefix)) continue;
+        const remaining = p.slice(prefix.length);
+        results.push({
+          id: `file-code-${pf.id}`,
+          label: p,
+          detail: `${pf.kind.toUpperCase()} · ${formatBytesShort(pf.size)}`,
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: 130,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+
+    const csvFileM = /\\(?:csvautotabular|pgfplotstabletypeset)(?:\[[^\]]*\])?\{([^}]*)$/.exec(
+      ctx.currentLineBefore
+    );
+    if (csvFileM) {
+      const prefix = csvFileM[1];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        const ext = getFileExtension(pf.path);
+        if (ext !== "csv" && ext !== "tsv") continue;
+        const p = normalizeProjectPath(pf.path);
+        if (!p.toLowerCase().startsWith(lowerPrefix)) continue;
+        const remaining = p.slice(prefix.length);
+        results.push({
+          id: `file-csv-${pf.id}`,
+          label: p,
+          detail: "CSV/TSV table file",
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: 132,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+
+    const pdfFileM = /\\includepdf(?:\[[^\]]*\])?\{([^}]*)$/.exec(ctx.currentLineBefore);
+    if (pdfFileM) {
+      const prefix = pdfFileM[1];
+      const lowerPrefix = prefix.toLowerCase();
+      for (const pf of projectFiles) {
+        if (pf.kind !== "pdf") continue;
+        const p = normalizeProjectPath(pf.path);
+        if (!p.toLowerCase().startsWith(lowerPrefix)) continue;
+        const remaining = p.slice(prefix.length);
+        results.push({
+          id: `file-pdf-${pf.id}`,
+          label: p,
+          detail: pf.pageCount ? `PDF · ${pf.pageCount} pages` : "PDF attachment",
+          kind: "file",
+          ghostText: `${remaining}}`,
+          cursorOffset: remaining.length + 1,
+          swallowAfter: hasTrailingBrace ? 1 : 0,
+          score: 132,
+        });
+      }
+      return sortAndDedupe(results);
+    }
+  }
+
+  // 6. Inside `\cite{<prefix>` (including \citep, \citet, \parencite, \textcite, \autocite) -> document & .bib keys
+  const citeArgM = /\\(?:cite[pt]?|parencite|textcite|autocite)(?:\[[^\]]*\])?\{(?:[^}]*,\s*)?([^},]*)$/.exec(
+    ctx.currentLineBefore
+  );
   if (citeArgM) {
     const prefix = citeArgM[1];
     const lowerPrefix = prefix.toLowerCase();
@@ -1192,7 +1404,7 @@ export function getLatexPredictions(
     return sortAndDedupe(results);
   }
 
-  // 7. Inside `\usepackage{<prefix>` -> LaTeX packages (standard + built-in + locally cached CTAN packages)
+  // 7. Inside `\usepackage{<prefix>` -> local project .sty + LaTeX packages (standard + built-in + locally cached CTAN)
   const pkgArgM = /\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*,\s*)?([a-zA-Z0-9._-]*)$/.exec(
     ctx.currentLineBefore
   );
@@ -1202,7 +1414,19 @@ export function getLatexPredictions(
     const seenPkg = new Set<string>();
     const allPkgCandidates: Array<{ name: string; detail: string; priority: number }> = [];
 
+    if (projectFiles) {
+      for (const pf of projectFiles) {
+        if (pf.kind !== "style") continue;
+        const base = (normalizeProjectPath(pf.path).split("/").pop() || "").replace(/\.sty$/i, "");
+        if (!base || !pf.path.toLowerCase().endsWith(".sty")) continue;
+        if (seenPkg.has(base.toLowerCase())) continue;
+        seenPkg.add(base.toLowerCase());
+        allPkgCandidates.push({ name: base, detail: `Local file (${pf.path})`, priority: 120 });
+      }
+    }
+
     for (const pkg of STANDARD_PACKAGES) {
+      if (seenPkg.has(pkg.name.toLowerCase())) continue;
       seenPkg.add(pkg.name.toLowerCase());
       allPkgCandidates.push(pkg);
     }

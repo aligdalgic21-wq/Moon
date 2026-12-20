@@ -46,6 +46,15 @@ import {
   loadPdfBinary,
   savePdfBinary,
 } from "./services/pdfBlobStore";
+import {
+  clearAllLatexAssets,
+  cloneLatexAsset,
+  dataUrlToBytes,
+  deleteLatexAsset,
+  LATEX_INLINE_DATAURL_MAX_CHARS,
+  saveLatexAsset,
+} from "./services/latexAssetStore";
+import { importLatexZipArchive, makeLatexAssetId } from "./utils/latexProjectFiles";
 import { WorkspaceErrorBoundary } from "./components/WorkspaceErrorBoundary";
 import {
   createBlankDocData,
@@ -662,8 +671,44 @@ export function App() {
   const handleImportLatexFile = useCallback(
     async (file: File): Promise<{ ok: boolean; message: string }> => {
       try {
-        const text = await file.text();
         const now = Date.now();
+        if (file.name.toLowerCase().endsWith(".zip")) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const imported = await importLatexZipArchive(bytes, file.name);
+          const words = imported.mainSource
+            .replace(/\\[a-zA-Z]+\*?/g, " ")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean).length;
+          const filesPart =
+            imported.files.length > 0
+              ? ` · ${imported.files.length} ${imported.files.length === 1 ? "file" : "files"}`
+              : "";
+          const newLatex: WorkspaceFile = {
+            id: uid("file"),
+            name: imported.mainName,
+            kind: "latex",
+            createdAt: now,
+            updatedAt: now,
+            summary: `${words} words${filesPart} · LaTeX`,
+            data: {
+              ...createBlankLatexData(),
+              source: imported.mainSource,
+              files: imported.files,
+            } satisfies MoonLatexData,
+          };
+          setFiles((prev) => [newLatex, ...prev]);
+          setActiveFileIdByKind((prev) => ({ ...prev, latex: newLatex.id }));
+          setActiveApp("latex");
+          return {
+            ok: true,
+            message: `Imported ${imported.mainName} (${imported.files.length} attached file${
+              imported.files.length === 1 ? "" : "s"
+            })`,
+          };
+        }
+
+        const text = await file.text();
         const cleanName = file.name.toLowerCase().endsWith(".tex")
           ? file.name
           : `${file.name.replace(/\.[^.]+$/, "")}.tex`;
@@ -801,6 +846,25 @@ export function App() {
         void deletePdfBinary(blobKey);
       }
     }
+    if (target?.kind === "latex" && target.data && typeof target.data === "object") {
+      const latexData = target.data as MoonLatexData;
+      const attached = latexData.files ?? [];
+      if (attached.length > 0) {
+        const otherKeys = new Set<string>();
+        for (const f of latestFilesRef.current) {
+          if (f.id === id || f.kind !== "latex" || !f.data || typeof f.data !== "object") continue;
+          const otherFiles = (f.data as MoonLatexData).files ?? [];
+          for (const af of otherFiles) {
+            if (af.blobKey) otherKeys.add(af.blobKey);
+          }
+        }
+        for (const af of attached) {
+          if (af.blobKey && !otherKeys.has(af.blobKey)) {
+            void deleteLatexAsset(af.blobKey);
+          }
+        }
+      }
+    }
     setFiles((prev) => prev.filter((f) => f.id !== id));
   }, []);
 
@@ -824,6 +888,19 @@ export function App() {
         }
         if (bytes && bytes.byteLength > 0) {
           await savePdfBinary(newId, bytes);
+        }
+      }
+      if (target.kind === "latex" && clonedData && typeof clonedData === "object") {
+        const lx = clonedData as MoonLatexData;
+        if (Array.isArray(lx.files) && lx.files.length > 0) {
+          lx.files = await Promise.all(
+            lx.files.map(async (af) => {
+              if (!af.blobKey) return { ...af, id: makeLatexAssetId("lxf") };
+              const nextBlobKey = makeLatexAssetId("lxblob");
+              await cloneLatexAsset(af.blobKey, nextBlobKey);
+              return { ...af, id: makeLatexAssetId("lxf"), blobKey: nextBlobKey };
+            })
+          );
         }
       }
       const now = Date.now();
@@ -900,6 +977,39 @@ export function App() {
                 } catch {
                   // ignore invalid base64
                 }
+              }
+            }
+            if (f.kind === "latex" && f.data && typeof f.data === "object") {
+              const latexData = f.data as MoonLatexData;
+              if (Array.isArray(latexData.files) && latexData.files.length > 0) {
+                const nextAttached = await Promise.all(
+                  latexData.files.map(async (af) => {
+                    if (af.dataUrl) {
+                      const decoded = dataUrlToBytes(af.dataUrl);
+                      if (decoded && decoded.bytes.byteLength > 0) {
+                        const key = af.blobKey || makeLatexAssetId("lxblob");
+                        const isDisplayImg = af.dataUrl.startsWith("data:image/");
+                        const saved = await saveLatexAsset(
+                          key,
+                          decoded.bytes,
+                          af.mimeType || decoded.mimeType,
+                          {
+                            ...(isDisplayImg ? { previewDataUrl: af.dataUrl } : {}),
+                            width: af.width,
+                            height: af.height,
+                            pageCount: af.pageCount,
+                          }
+                        );
+                        if (saved && af.dataUrl.length >= LATEX_INLINE_DATAURL_MAX_CHARS) {
+                          return { ...af, blobKey: key, dataUrl: "" };
+                        }
+                        return { ...af, blobKey: key };
+                      }
+                    }
+                    return af;
+                  })
+                );
+                return { ...f, data: { ...latexData, files: nextAttached } };
               }
             }
             return f;
@@ -1397,6 +1507,7 @@ export function App() {
               onImportBackup={handleImportBackup}
               onClearAllFiles={() => {
                 void clearAllPdfBinaries();
+                void clearAllLatexAssets();
                 setFiles([]);
                 setActiveFileIdByKind({
                   pdf: null,

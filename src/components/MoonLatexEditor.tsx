@@ -1,22 +1,33 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
+  ArrowLeft,
+  BookMarked,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
   Columns2,
+  Copy,
   Download,
   ExternalLink,
   Eye,
   FileCheck2,
   FileCode2,
+  FileImage,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
+  FolderOpen,
+  ImagePlus,
   ListTree,
   Loader2,
   Package,
+  Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   Replace,
@@ -30,7 +41,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { MoonLatexData } from "../types/workspace";
+import type {
+  LatexProjectFileKind,
+  MoonLatexData,
+  MoonLatexProjectFile,
+} from "../types/workspace";
 import {
   compileLatexDocument,
   createBlankLatexData,
@@ -55,13 +70,77 @@ import {
   type CtanSearchHit,
   type LoadedLatexPackageMap,
 } from "../services/latexPackageManager";
+import {
+  deleteLatexAsset,
+  hydrateLatexProjectAssets,
+  LATEX_INLINE_DATAURL_MAX_CHARS,
+  loadLatexAssetBytes,
+  svgTextToSafeDataUrl,
+} from "../services/latexAssetStore";
+import {
+  buildInsertSnippetForProjectFile,
+  createProjectFileFromBrowserFile,
+  ensureUsePackageInSource,
+  exportLatexProjectToZip,
+  formatBytesShort,
+  getFileExtension,
+  importLatexZipArchive,
+  inferMimeTypeFromPath,
+  inferProjectFileKind,
+  isTextEditableProjectFile,
+  makeLatexAssetId,
+  makeUniqueProjectPath,
+  normalizeProjectPath,
+} from "../utils/latexProjectFiles";
 import { exportMoonLatexToPdf, triggerFileDownload } from "../utils/pdfExport";
 import { useI18n } from "../i18n";
 
-export const MOON_LATEX_IMPORT_ACCEPT = ".tex,.latex,.bib,.txt,text/x-tex,text/plain";
+export const MOON_LATEX_IMPORT_ACCEPT =
+  ".tex,.latex,.bib,.txt,.zip,text/x-tex,text/plain,application/zip";
 
 type LatexRibbonTab = "file" | "insert" | "math" | "page";
 type LatexViewMode = "split" | "code" | "preview";
+type LatexSidebarTab = "files" | "outline";
+
+const NEW_PROJECT_FILE_TEMPLATES: Array<{
+  label: string;
+  ext: string;
+  defaultPath: string;
+  starter: string;
+}> = [
+  {
+    label: ".tex",
+    ext: "tex",
+    defaultPath: "sections/section1.tex",
+    starter: "\\section{New Section}\n\nWrite section content here.\n",
+  },
+  {
+    label: ".bib",
+    ext: "bib",
+    defaultPath: "references.bib",
+    starter:
+      "@article{example2026,\n  author  = {Author Name},\n  title   = {Sample Reference Title},\n  journal = {Journal of Examples},\n  year    = {2026},\n  volume  = {12},\n  pages   = {1--10}\n}\n",
+  },
+  {
+    label: ".sty",
+    ext: "sty",
+    defaultPath: "custom.sty",
+    starter:
+      "% Custom project style macros\n\\ProvidesPackage{custom}\n\\newcommand{\\R}{\\mathbb{R}}\n",
+  },
+  {
+    label: ".csv",
+    ext: "csv",
+    defaultPath: "data/results.csv",
+    starter: "Method,Accuracy,Latency\nBaseline,94.2%,42 ms\nProposed,98.6%,14 ms\n",
+  },
+  {
+    label: ".txt",
+    ext: "txt",
+    defaultPath: "notes.txt",
+    starter: "Project notes\n",
+  },
+];
 
 interface MoonLatexEditorProps {
   fileName: string;
@@ -124,6 +203,7 @@ const COMPLETION_KIND_BADGE: Record<LatexCompletionKind, { text: string; cls: st
   snippet: { text: "SNIP", cls: "bg-[#155E75] text-[#67E8F9]" },
   structure: { text: "NEXT", cls: "bg-[#14532D] text-[#86EFAC]" },
   word: { text: "TEXT", cls: "bg-[#334155] text-[#CBD5E1]" },
+  file: { text: "FILE", cls: "bg-[#0F766E] text-[#CCFBF1]" },
 };
 
 const MATH_QUICK_BUTTONS: Array<{ label: string; title: string; snippet: string }> = [
@@ -170,7 +250,16 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const { t } = useI18n();
   const [ribbonTab, setRibbonTab] = useState<LatexRibbonTab>("insert");
   const [viewMode, setViewMode] = useState<LatexViewMode>("split");
-  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<LatexSidebarTab | null>("files");
+  const [activeFileId, setActiveFileId] = useState<string | null>(null);
+  const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [newFilePath, setNewFilePath] = useState("sections/section1.tex");
+  const [renamingFileId, setRenamingFileId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [assetInsertWidth, setAssetInsertWidth] = useState("0.8\\textwidth");
+  const [assetInsertCaption, setAssetInsertCaption] = useState("");
+  const [assetWrapFigure, setAssetWrapFigure] = useState(true);
   const [packagesOpen, setPackagesOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [loadedPackages, setLoadedPackages] = useState<LoadedLatexPackageMap>({});
@@ -209,12 +298,84 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const imageUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const projectFileUploadInputRef = useRef<HTMLInputElement | null>(null);
   const tabStopsRef = useRef<number[]>([]);
 
-  const sourceText = data.source || "";
+  const mainSource = data.source || "";
+  const projectFiles = useMemo(() => data.files ?? [], [data.files]);
+
+  const activeProjectFile = useMemo(
+    () => (activeFileId ? projectFiles.find((f) => f.id === activeFileId) ?? null : null),
+    [activeFileId, projectFiles]
+  );
+  const isEditingTextSubfile = Boolean(
+    activeProjectFile && isTextEditableProjectFile(activeProjectFile.kind, activeProjectFile.path)
+  );
+  const isInspectingBinaryAsset = Boolean(activeProjectFile && !isEditingTextSubfile);
+  const sourceText = isEditingTextSubfile
+    ? activeProjectFile?.textContent ?? ""
+    : mainSource;
+
+  // Fall back to main.tex if the currently selected project file was deleted
+  useEffect(() => {
+    if (activeFileId && !projectFiles.some((f) => f.id === activeFileId)) {
+      setActiveFileId(null);
+    }
+  }, [activeFileId, projectFiles]);
+
+  // Reset inspector caption draft when switching inspected binary asset
+  useEffect(() => {
+    if (activeProjectFile) {
+      const base = (activeProjectFile.path.split("/").pop() || activeProjectFile.path)
+        .replace(/\.[^.]+$/, "")
+        .replace(/[_-]+/g, " ");
+      setAssetInsertCaption(base);
+    }
+  }, [activeProjectFile?.id]);
+
+  // Hydrate image & PDF preview data URLs from IndexedDB so preview and HTML export stay instant
+  const assetHydrationKey = useMemo(
+    () =>
+      projectFiles
+        .map((f) => `${f.id}:${f.blobKey || ""}:${f.updatedAt}:${f.dataUrl?.length || 0}`)
+        .join("|"),
+    [projectFiles]
+  );
+  useEffect(() => {
+    let active = true;
+    if (projectFiles.length === 0) {
+      setAssetUrls({});
+      return;
+    }
+    void hydrateLatexProjectAssets(projectFiles).then((urls) => {
+      if (active) setAssetUrls(urls);
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assetHydrationKey]);
+
+  const localStyleNameSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const pf of projectFiles) {
+      if (pf.kind === "style") {
+        const base = (normalizeProjectPath(pf.path).split("/").pop() || "").toLowerCase();
+        if (base.endsWith(".sty") || base.endsWith(".cls")) {
+          s.add(base.replace(/\.(sty|cls)$/, ""));
+        }
+      }
+    }
+    return s;
+  }, [projectFiles]);
+
   const requestedPackages = useMemo(
-    () => extractRequestedPackages(sourceText),
-    [sourceText]
+    () =>
+      extractRequestedPackages(mainSource).filter(
+        (p) => !localStyleNameSet.has(p.name.toLowerCase())
+      ),
+    [mainSource, localStyleNameSet]
   );
   const requestedPkgSignature = useMemo(
     () =>
@@ -302,20 +463,38 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   }, [packagesOpen, pkgSearchQuery, pkgCacheVersion]);
 
   const compiled = useMemo(
-    () => compileLatexDocument(sourceText, loadedPackages),
-    [sourceText, loadedPackages]
+    () => compileLatexDocument(mainSource, loadedPackages, { projectFiles, assetUrls }),
+    [mainSource, loadedPackages, projectFiles, assetUrls]
   );
   const lineCount = useMemo(() => sourceText.split(/\r?\n/).length, [sourceText]);
-  const docIndex = useMemo(() => buildLatexDocumentIndex(sourceText), [sourceText]);
+  const docIndex = useMemo(
+    () => buildLatexDocumentIndex(mainSource, projectFiles),
+    [mainSource, projectFiles]
+  );
+  const autocompleteAllowedInActiveFile =
+    !activeProjectFile ||
+    activeProjectFile.kind === "tex" ||
+    activeProjectFile.kind === "style";
 
   const predictions = useMemo(() => {
-    if (!autocompleteEnabled) return [];
+    if (!autocompleteEnabled || !autocompleteAllowedInActiveFile) return [];
     if (caret.start !== caret.end) return [];
     if (caret.start < 0 || caret.start > sourceText.length) return [];
-    const key = `${sourceText.length}:${caret.start}`;
+    const key = `${activeFileId || "main"}:${sourceText.length}:${caret.start}`;
     if (dismissedKey === key) return [];
-    return getLatexPredictions(sourceText, caret.start, docIndex, loadedPackages);
-  }, [autocompleteEnabled, caret.start, caret.end, sourceText, dismissedKey, docIndex, loadedPackages]);
+    return getLatexPredictions(sourceText, caret.start, docIndex, loadedPackages, projectFiles);
+  }, [
+    autocompleteEnabled,
+    autocompleteAllowedInActiveFile,
+    activeFileId,
+    caret.start,
+    caret.end,
+    sourceText,
+    dismissedKey,
+    docIndex,
+    loadedPackages,
+    projectFiles,
+  ]);
 
   const safePredIndex =
     predictions.length > 0 ? Math.min(activePredIndex, predictions.length - 1) : 0;
@@ -399,7 +578,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const ro = new ResizeObserver(syncWidth);
     ro.observe(ta);
     return () => ro.disconnect();
-  }, [viewMode, outlineOpen, data.wordWrap]);
+  }, [viewMode, sidebarTab, data.wordWrap, activeFileId]);
 
   // Reset popup navigation state when caret or source changes
   useEffect(() => {
@@ -454,7 +633,54 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       .trim()
       .split(/\s+/)
       .filter(Boolean).length;
-    onChange(next, `${words} words · LaTeX`);
+    const attachedCount = next.files?.length ?? 0;
+    const filesPart =
+      attachedCount > 0 ? ` · ${attachedCount} ${attachedCount === 1 ? "file" : "files"}` : "";
+    onChange(next, `${words} words${filesPart} · LaTeX`);
+  };
+
+  const selectEditorFile = (nextId: string | null) => {
+    setActiveFileId(nextId);
+    tabStopsRef.current = [];
+    setDismissedKey(null);
+    setCaret({ start: 0, end: 0 });
+    setCursorLine(1);
+    if (viewMode === "preview") setViewMode("split");
+  };
+
+  const updateActiveText = (nextVal: string) => {
+    if (!activeProjectFile) {
+      updateData({ source: nextVal });
+      return;
+    }
+    const now = Date.now();
+    const isSvg = getFileExtension(activeProjectFile.path) === "svg";
+    let updatedUrl: string | undefined;
+    if (isSvg) {
+      updatedUrl = svgTextToSafeDataUrl(nextVal);
+      setAssetUrls((prev) => ({
+        ...prev,
+        [activeProjectFile.id]: updatedUrl!,
+        ...(activeProjectFile.blobKey ? { [activeProjectFile.blobKey]: updatedUrl! } : {}),
+      }));
+    }
+    const nextFiles = projectFiles.map((pf) =>
+      pf.id === activeProjectFile.id
+        ? {
+            ...pf,
+            textContent: nextVal,
+            size: new TextEncoder().encode(nextVal).byteLength,
+            updatedAt: now,
+            ...(isSvg && updatedUrl
+              ? {
+                  dataUrl:
+                    updatedUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS ? updatedUrl : "",
+                }
+              : {}),
+          }
+        : pf
+    );
+    updateData({ files: nextFiles });
   };
 
   const scrollPreviewToBottom = () => {
@@ -467,10 +693,10 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
   const insertAtCursor = (snippet: string, wrapPair?: [string, string]) => {
     const ta = textareaRef.current;
-    const src = data.source || "";
+    const src = sourceText;
     const isNewPageSnippet = snippet.includes("\\newpage");
-    if (!ta) {
-      const next = src + snippet;
+    if (!ta || isInspectingBinaryAsset) {
+      const next = mainSource + snippet;
       updateData({ source: next });
       if (isNewPageSnippet) scrollPreviewToBottom();
       return;
@@ -482,7 +708,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const next = src.slice(0, start) + inserted + src.slice(end);
     tabStopsRef.current = [];
     setDismissedKey(null);
-    updateData({ source: next });
+    updateActiveText(next);
     const nextCaret = wrapPair
       ? start + wrapPair[0].length + selected.length
       : start + inserted.length;
@@ -497,9 +723,271 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     }
   };
 
+  /** Insert a reference snippet for an attached project file into main.tex (auto-adding required \usepackage) */
+  const insertProjectFileIntoMain = (
+    file: MoonLatexProjectFile,
+    opts?: {
+      width?: string;
+      caption?: string;
+      wrapInFigure?: boolean;
+      overrideFiles?: MoonLatexProjectFile[];
+    }
+  ) => {
+    const { snippet, requiredPackage } = buildInsertSnippetForProjectFile(file, opts);
+    let baseSrc = mainSource;
+    const isMainActive = !activeProjectFile;
+    const ta = isMainActive ? textareaRef.current : null;
+    const origCaret = ta ? ta.selectionStart ?? baseSrc.length : -1;
+
+    if (requiredPackage) {
+      const withPkg = ensureUsePackageInSource(baseSrc, requiredPackage);
+      const delta = withPkg.length - baseSrc.length;
+      baseSrc = withPkg;
+      if (ta && origCaret >= 0) {
+        const insertPos = Math.min(baseSrc.length, origCaret + delta);
+        const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
+        const safePos =
+          endDocIdx >= 0 && insertPos > endDocIdx ? endDocIdx : insertPos;
+        const nextSrc = baseSrc.slice(0, safePos) + snippet + baseSrc.slice(safePos);
+        const nextCaret = safePos + snippet.length;
+        tabStopsRef.current = [];
+        setDismissedKey(null);
+        updateData({
+          source: nextSrc,
+          ...(opts?.overrideFiles ? { files: opts.overrideFiles } : {}),
+        });
+        setCaret({ start: nextCaret, end: nextCaret });
+        setCursorLine(nextSrc.slice(0, nextCaret).split(/\r?\n/).length);
+        requestAnimationFrame(() => {
+          ta.focus();
+          ta.setSelectionRange(nextCaret, nextCaret);
+        });
+        flash(`Inserted ${file.path} into document`);
+        return;
+      }
+    }
+
+    let insertPos = baseSrc.length;
+    if (ta && origCaret >= 0) {
+      const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
+      insertPos = endDocIdx >= 0 && origCaret > endDocIdx ? endDocIdx : origCaret;
+    } else {
+      const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
+      insertPos = endDocIdx >= 0 ? endDocIdx : baseSrc.length;
+    }
+
+    const nextSrc = baseSrc.slice(0, insertPos) + snippet + baseSrc.slice(insertPos);
+    const nextCaret = insertPos + snippet.length;
+    tabStopsRef.current = [];
+    setDismissedKey(null);
+    setActiveFileId(null);
+    updateData({
+      source: nextSrc,
+      ...(opts?.overrideFiles ? { files: opts.overrideFiles } : {}),
+    });
+    setCaret({ start: nextCaret, end: nextCaret });
+    setCursorLine(nextSrc.slice(0, nextCaret).split(/\r?\n/).length);
+    requestAnimationFrame(() => {
+      const mainTa = textareaRef.current;
+      if (mainTa) {
+        mainTa.focus();
+        mainTa.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+    flash(`Inserted ${file.path} into document`);
+  };
+
+  const handleAttachProjectFiles = async (
+    fileList: File[] | FileList,
+    options?: { autoInsertImages?: boolean; folderPrefix?: string }
+  ) => {
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+
+    const updatedList: MoonLatexProjectFile[] = [...projectFiles];
+    const newlyAdded: MoonLatexProjectFile[] = [];
+
+    for (const file of incoming) {
+      try {
+        const prefix =
+          options?.folderPrefix ??
+          (inferProjectFileKind(file.name, file.type) === "image" ? "images" : "");
+        const created = await createProjectFileFromBrowserFile(file, updatedList, prefix);
+        updatedList.push(created);
+        newlyAdded.push(created);
+      } catch {
+        // skip unreadable individual file
+      }
+    }
+
+    if (newlyAdded.length === 0) {
+      flash("Could not attach the selected file(s).");
+      return;
+    }
+
+    // Immediately hydrate URLs for newly added images/PDFs so live preview updates right away
+    const hydrated = await hydrateLatexProjectAssets(newlyAdded);
+    if (Object.keys(hydrated).length > 0) {
+      setAssetUrls((prev) => ({ ...prev, ...hydrated }));
+    }
+
+    setSidebarTab("files");
+
+    if (
+      options?.autoInsertImages &&
+      newlyAdded.length === 1 &&
+      (newlyAdded[0].kind === "image" || newlyAdded[0].kind === "pdf")
+    ) {
+      insertProjectFileIntoMain(newlyAdded[0], { overrideFiles: updatedList });
+      return;
+    }
+
+    if (options?.autoInsertImages && newlyAdded.every((f) => f.kind === "image")) {
+      let nextSrc = ensureUsePackageInSource(mainSource, "graphicx");
+      const combinedSnippets = newlyAdded
+        .map((f) => buildInsertSnippetForProjectFile(f).snippet)
+        .join("");
+      const endDocIdx = nextSrc.lastIndexOf("\\end{document}");
+      const pos = endDocIdx >= 0 ? endDocIdx : nextSrc.length;
+      nextSrc = nextSrc.slice(0, pos) + combinedSnippets + nextSrc.slice(pos);
+      updateData({ source: nextSrc, files: updatedList });
+      flash(`Added & inserted ${newlyAdded.length} images`);
+      return;
+    }
+
+    updateData({ files: updatedList });
+    if (newlyAdded.length === 1) {
+      flash(`Attached ${newlyAdded[0].path}`);
+    } else {
+      flash(`Attached ${newlyAdded.length} files to project`);
+    }
+  };
+
+  const handleCreateNewProjectFile = () => {
+    const clean = normalizeProjectPath(newFilePath);
+    if (!clean) {
+      flash("Enter a file name such as sections/intro.tex or references.bib");
+      return;
+    }
+    const uniquePath = makeUniqueProjectPath(clean, projectFiles);
+    const kind = inferProjectFileKind(uniquePath);
+    const mimeType = inferMimeTypeFromPath(uniquePath);
+    const ext = getFileExtension(uniquePath);
+    const matchedTpl = NEW_PROJECT_FILE_TEMPLATES.find((tpl) => tpl.ext === ext);
+    const starter = matchedTpl?.starter ?? "";
+    const created: MoonLatexProjectFile = {
+      id: makeLatexAssetId("lxf"),
+      path: uniquePath,
+      kind,
+      mimeType,
+      size: new TextEncoder().encode(starter).byteLength,
+      updatedAt: Date.now(),
+      textContent: starter,
+    };
+    const nextFiles = [...projectFiles, created];
+    updateData({ files: nextFiles });
+    setNewFileOpen(false);
+    selectEditorFile(created.id);
+    flash(`Created ${uniquePath}`);
+  };
+
+  const handleDeleteProjectFile = async (file: MoonLatexProjectFile) => {
+    if (file.blobKey) {
+      const shared = projectFiles.some(
+        (other) => other.id !== file.id && other.blobKey === file.blobKey
+      );
+      if (!shared) {
+        await deleteLatexAsset(file.blobKey);
+      }
+    }
+    const nextFiles = projectFiles.filter((f) => f.id !== file.id);
+    if (activeFileId === file.id) {
+      selectEditorFile(null);
+    }
+    updateData({ files: nextFiles });
+    flash(`Removed ${file.path}`);
+  };
+
+  const handleCommitRenameProjectFile = (file: MoonLatexProjectFile) => {
+    const trimmed = normalizeProjectPath(renameDraft);
+    setRenamingFileId(null);
+    if (!trimmed || trimmed === file.path) return;
+    const uniquePath = makeUniqueProjectPath(trimmed, projectFiles, file.id);
+    const nextKind = inferProjectFileKind(uniquePath, file.mimeType);
+    const nextMime = inferMimeTypeFromPath(uniquePath) || file.mimeType;
+    const nextFiles = projectFiles.map((f) =>
+      f.id === file.id
+        ? { ...f, path: uniquePath, kind: nextKind, mimeType: nextMime, updatedAt: Date.now() }
+        : f
+    );
+    updateData({ files: nextFiles });
+    flash(`Renamed to ${uniquePath}`);
+  };
+
+  const handleDownloadProjectFile = async (file: MoonLatexProjectFile) => {
+    const outName = file.path.split("/").pop() || file.path;
+    if (typeof file.textContent === "string") {
+      triggerFileDownload(file.textContent, outName, `${file.mimeType || "text/plain"};charset=utf-8`);
+      flash(`Downloaded ${outName}`);
+      return;
+    }
+    if (file.blobKey) {
+      const rec = await loadLatexAssetBytes(file.blobKey);
+      if (rec?.bytes) {
+        triggerFileDownload(rec.bytes as BlobPart, outName, rec.mimeType || file.mimeType);
+        flash(`Downloaded ${outName}`);
+        return;
+      }
+    }
+    if (file.dataUrl) {
+      const a = document.createElement("a");
+      a.href = file.dataUrl;
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      flash(`Downloaded ${outName}`);
+      return;
+    }
+    flash(`Could not download ${outName}`);
+  };
+
+  const handleExportProjectZip = async () => {
+    try {
+      const zipBytes = await exportLatexProjectToZip(fileName, mainSource, projectFiles);
+      const outName = `${fileName.replace(/\.tex$/i, "")}-project.zip`;
+      triggerFileDownload(zipBytes as BlobPart, outName, "application/zip");
+      flash(`Exported ${outName}`);
+    } catch {
+      flash("Could not export LaTeX project ZIP.");
+    }
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedImages: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) {
+          const ext = (f.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+          const named = new File([f], f.name && f.name !== "image.png" ? f.name : `pasted-image.${ext}`, {
+            type: f.type,
+          });
+          pastedImages.push(named);
+        }
+      }
+    }
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      void handleAttachProjectFiles(pastedImages, { autoInsertImages: true, folderPrefix: "images" });
+    }
+  };
+
   const handleOpenNewPage = () => {
-    const ta = textareaRef.current;
-    const src = data.source || "";
+    const ta = !activeProjectFile ? textareaRef.current : null;
+    const src = mainSource;
     const endDocIdx = src.lastIndexOf("\\end{document}");
     // If cursor is outside editor or at/after \end{document}, insert cleanly right before \end{document}
     if (!ta && endDocIdx >= 0) {
@@ -534,7 +1022,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
   const acceptPrediction = (pred: LatexPrediction, partialWord = false) => {
     const ta = textareaRef.current;
-    const src = data.source || "";
+    const src = sourceText;
     const pos = ta ? ta.selectionStart : caret.start;
     const swallow = partialWord ? 0 : pred.swallowAfter ?? 0;
 
@@ -555,7 +1043,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     setDismissedKey(null);
     setActivePredIndex(0);
     setPopupNavigated(false);
-    updateData({ source: nextSource });
+    updateActiveText(nextSource);
     setCaret({ start: nextCaret, end: nextCaret });
     setCursorLine(nextSource.slice(0, nextCaret).split(/\r?\n/).length);
 
@@ -573,16 +1061,19 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
         targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
       }
     }
-    const ta = textareaRef.current;
-    if (!ta) return;
+    if (activeFileId !== null) {
+      setActiveFileId(null);
+    }
     if (viewMode === "preview") setViewMode("split");
-    const lines = (data.source || "").split(/\r?\n/);
+    const lines = mainSource.split(/\r?\n/);
     const clamped = Math.max(1, Math.min(lines.length, lineNum));
     let charPos = 0;
     for (let i = 0; i < clamped - 1; i++) {
       charPos += lines[i].length + 1;
     }
     requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
       ta.focus();
       ta.setSelectionRange(charPos, charPos);
       const lineHeightPx = 21;
@@ -598,7 +1089,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     if (e.key === "Escape") {
       if (activePrediction) {
         e.preventDefault();
-        setDismissedKey(`${sourceText.length}:${ta.selectionStart}`);
+        setDismissedKey(`${activeFileId || "main"}:${sourceText.length}:${ta.selectionStart}`);
         tabStopsRef.current = [];
         return;
       }
@@ -707,13 +1198,13 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     if (e.key === "{" && ta.selectionStart === ta.selectionEnd) {
       e.preventDefault();
       const pos = ta.selectionStart;
-      const src = data.source || "";
+      const src = sourceText;
       const next = src.slice(0, pos) + "{}" + src.slice(pos);
       if (tabStopsRef.current.length > 0) {
         tabStopsRef.current = tabStopsRef.current.map((s) => (s >= pos ? s + 2 : s));
       }
       setDismissedKey(null);
-      updateData({ source: next });
+      updateActiveText(next);
       setCaret({ start: pos + 1, end: pos + 1 });
       requestAnimationFrame(() => {
         ta.setSelectionRange(pos + 1, pos + 1);
@@ -724,7 +1215,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     if (
       e.key === "}" &&
       ta.selectionStart === ta.selectionEnd &&
-      (data.source || "")[ta.selectionStart] === "}"
+      sourceText[ta.selectionStart] === "}"
     ) {
       e.preventDefault();
       const nextPos = ta.selectionStart + 1;
@@ -735,9 +1226,31 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
   const handleImportFile = async (file: File) => {
     try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".zip")) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const imported = await importLatexZipArchive(bytes, file.name);
+        const hydrated = await hydrateLatexProjectAssets(imported.files);
+        setAssetUrls(hydrated);
+        tabStopsRef.current = [];
+        setDismissedKey(null);
+        setActiveFileId(null);
+        setCaret({ start: 0, end: 0 });
+        setCursorLine(1);
+        updateData({ source: imported.mainSource, files: imported.files });
+        onRename(imported.mainName);
+        if (imported.files.length > 0) setSidebarTab("files");
+        flash(
+          `Imported ${imported.mainName} with ${imported.files.length} project file${
+            imported.files.length === 1 ? "" : "s"
+          }`
+        );
+        return;
+      }
       const text = await file.text();
       tabStopsRef.current = [];
       setDismissedKey(null);
+      setActiveFileId(null);
       setCaret({ start: 0, end: 0 });
       setCursorLine(1);
       updateData({ source: text });
@@ -745,7 +1258,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       onRename(cleanName);
       flash(`Imported ${file.name}`);
     } catch {
-      flash("Could not read LaTeX file.");
+      flash("Could not read LaTeX file or project archive.");
     }
   };
 
@@ -802,6 +1315,20 @@ table{width:100%;border-collapse:collapse;margin:1rem 0;}
 th,td{border:1px solid #cbd5e1;padding:6px 10px;}
 th{background:#f8fafc;}
 pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;overflow:auto;}
+.latex-float{margin:1.25rem 0;text-align:center;}
+.latex-caption{margin-top:0.5rem;font-size:0.88em;color:#475569;text-align:center;}
+.latex-fig-wrap{margin:0.75rem 0;display:flex;justify-content:center;align-items:center;}
+.latex-figure-img{display:inline-block;max-width:100%;height:auto;border-radius:4px;}
+.latex-fig-inline{display:inline-flex;vertical-align:middle;margin:0 0.2rem;}
+.latex-fig-placeholder{border:1.5px dashed #94a3b8;border-radius:8px;background:#f8fafc;padding:1.2rem;color:#475569;font-size:0.9em;text-align:center;}
+.latex-fig-missing{border-color:#f59e0b;background:#fffbeb;color:#92400e;}
+.latex-pdf-embed{margin:1rem 0;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;}
+.latex-pdf-embed-bar{padding:0.4rem 0.75rem;border-bottom:1px solid #e2e8f0;font-size:0.8em;color:#475569;text-align:left;background:#f1f5f9;}
+.latex-minipage{display:inline-block;vertical-align:top;box-sizing:border-box;padding:0 0.35rem;}
+.latex-code-header{display:flex;justify-content:space-between;align-items:center;padding:0.35rem 0.75rem;background:#f1f5f9;border:1px solid #e2e8f0;border-bottom:none;border-radius:6px 6px 0 0;font-size:0.82em;color:#334155;}
+.latex-code-lang{font-family:monospace;font-size:0.85em;font-weight:700;color:#0f766e;text-transform:uppercase;}
+.latex-bib-item{display:flex;gap:0.5rem;margin:0.35rem 0;font-size:0.92em;}
+.latex-bib-num{font-weight:700;color:#0f766e;flex-shrink:0;}
 @media print{body{background:#fff;padding:0;}.latex-page{margin:0 auto;border:none;box-shadow:none;min-height:auto;break-after:page;page-break-after:always;}.latex-page:last-child{break-after:auto;page-break-after:auto;}}
 </style>
 </head>
@@ -828,14 +1355,14 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
   };
 
   const handleReplaceAll = () => {
-    if (!findQuery) return;
-    const parts = (data.source || "").split(findQuery);
+    if (!findQuery || isInspectingBinaryAsset) return;
+    const parts = sourceText.split(findQuery);
     const matches = parts.length - 1;
     if (matches === 0) {
       flash(`No matches for "${findQuery}"`);
       return;
     }
-    updateData({ source: parts.join(replaceText) });
+    updateActiveText(parts.join(replaceText));
     flash(`Replaced ${matches} occurrence${matches === 1 ? "" : "s"}`);
   };
 
@@ -944,6 +1471,42 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
       ? '"EB Garamond", "Source Serif 4", Georgia, serif'
       : '"Source Serif 4", Georgia, "Times New Roman", serif');
 
+  const renderProjectFileIcon = (kind: LatexProjectFileKind) => {
+    switch (kind) {
+      case "image":
+        return <FileImage className="h-3.5 w-3.5 text-[#0F766E]" />;
+      case "tex":
+        return <Sigma className="h-3.5 w-3.5 text-[#0F766E]" />;
+      case "bib":
+        return <BookMarked className="h-3.5 w-3.5 text-[#B45309]" />;
+      case "style":
+        return <Package className="h-3.5 w-3.5 text-[#7C3AED]" />;
+      case "data":
+        return <FileSpreadsheet className="h-3.5 w-3.5 text-[#047857]" />;
+      case "code":
+        return <FileCode2 className="h-3.5 w-3.5 text-[#1D4ED8]" />;
+      case "pdf":
+        return <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />;
+      default:
+        return <Paperclip className="h-3.5 w-3.5 text-[#64748B]" />;
+    }
+  };
+
+  const activeAssetPreviewUrl = activeProjectFile
+    ? assetUrls[activeProjectFile.id] ||
+      (activeProjectFile.blobKey ? assetUrls[activeProjectFile.blobKey] : "") ||
+      activeProjectFile.dataUrl ||
+      ""
+    : "";
+
+  const activeAssetSnippetPreview = activeProjectFile
+    ? buildInsertSnippetForProjectFile(activeProjectFile, {
+        width: assetInsertWidth,
+        caption: assetInsertCaption,
+        wrapInFigure: assetWrapFigure,
+      }).snippet.trim()
+    : "";
+
   return (
     <div
       className="flex h-full flex-col bg-[#F1F5F6]"
@@ -958,11 +1521,28 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
         setDragOver(false);
       }}
       onDrop={(e) => {
-        const dropped = e.dataTransfer.files?.[0];
-        if (!dropped) return;
+        const droppedList = Array.from(e.dataTransfer.files || []);
+        if (droppedList.length === 0) return;
         e.preventDefault();
         setDragOver(false);
-        void handleImportFile(dropped);
+        if (droppedList.length === 1) {
+          const single = droppedList[0];
+          const lower = single.name.toLowerCase();
+          if (lower.endsWith(".zip")) {
+            void handleImportFile(single);
+            return;
+          }
+          if (/\.(tex|latex)$/.test(lower) && !mainSource.trim()) {
+            void handleImportFile(single);
+            return;
+          }
+        }
+        const allImages = droppedList.every(
+          (f) => inferProjectFileKind(f.name, f.type) === "image"
+        );
+        void handleAttachProjectFiles(droppedList, {
+          autoInsertImages: allImages && droppedList.length <= 3,
+        });
       }}
     >
       <input
@@ -973,6 +1553,36 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
           const f = e.target.files?.[0];
           e.target.value = "";
           if (f) void handleImportFile(f);
+        }}
+        className="hidden"
+      />
+      <input
+        ref={imageUploadInputRef}
+        type="file"
+        multiple
+        accept="image/*,.svg,.pdf"
+        onChange={(e) => {
+          const fl = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (fl.length > 0) {
+            void handleAttachProjectFiles(fl, {
+              autoInsertImages: true,
+              folderPrefix: "images",
+            });
+          }
+        }}
+        className="hidden"
+      />
+      <input
+        ref={projectFileUploadInputRef}
+        type="file"
+        multiple
+        onChange={(e) => {
+          const fl = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (fl.length > 0) {
+            void handleAttachProjectFiles(fl, { autoInsertImages: false });
+          }
         }}
         className="hidden"
       />
@@ -1048,10 +1658,29 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
 
             <button
               type="button"
-              onClick={() => setOutlineOpen((v) => !v)}
+              onClick={() => setSidebarTab((cur) => (cur === "files" ? null : "files"))}
+              title="Project Files (images, .bib, .tex, .sty, .csv, code, .pdf)"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                sidebarTab === "files"
+                  ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                  : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
+              }`}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Files</span>
+              {projectFiles.length > 0 && (
+                <span className="rounded-full bg-[#0F766E]/12 px-1.5 py-0.2 font-mono-code text-[10px] font-bold text-[#0F766E]">
+                  {projectFiles.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarTab((cur) => (cur === "outline" ? null : "outline"))}
               title="Toggle Document Outline"
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                outlineOpen
+                sidebarTab === "outline"
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
               }`}
@@ -1140,16 +1769,24 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                 onClick={() => importInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-2.5 py-1 font-semibold text-white hover:bg-[#115E59]"
               >
-                <Upload className="h-3.5 w-3.5" /> Import .tex
+                <Upload className="h-3.5 w-3.5" /> Import .tex / .zip
+              </button>
+              <button
+                type="button"
+                onClick={() => projectFileUploadInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-1 font-semibold text-[#115E59] hover:border-[#0F766E]"
+              >
+                <Paperclip className="h-3.5 w-3.5" /> Add Project Files
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  selectEditorFile(null);
                   onChange(createBlankLatexData(), "Blank · LaTeX");
                   onRename("Untitled.tex");
                   flash("Started a blank LaTeX document");
                 }}
-                className="rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-1 font-semibold text-[#115E59] hover:border-[#0F766E]"
+                className="rounded-lg border border-[#DCE5E6] bg-white px-2.5 py-1 font-semibold text-[#475569] hover:border-[#0F766E]"
               >
                 Blank .tex
               </button>
@@ -1162,6 +1799,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                   e.target.value = "";
                   const tpl = LATEX_TEMPLATES.find((item) => item.id === id);
                   if (!tpl) return;
+                  selectEditorFile(null);
                   onChange(
                     {
                       ...data,
@@ -1196,6 +1834,14 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
               </button>
               <button
                 type="button"
+                onClick={() => void handleExportProjectZip()}
+                title="Download main .tex and all attached project files as a ZIP archive"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#DCE5E6] bg-white px-2.5 py-1 font-semibold hover:border-[#0F766E]"
+              >
+                <Archive className="h-3.5 w-3.5" /> Export .zip
+              </button>
+              <button
+                type="button"
                 onClick={handleExportHtml}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#DCE5E6] bg-white px-2.5 py-1 font-semibold hover:border-[#0F766E]"
               >
@@ -1213,6 +1859,23 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
 
           {ribbonTab === "insert" && (
             <>
+              <button
+                type="button"
+                onClick={() => imageUploadInputRef.current?.click()}
+                title="Upload image (PNG, JPG, WebP, SVG, GIF, or PDF) and insert \\includegraphics figure"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#115E59]"
+              >
+                <ImagePlus className="h-3.5 w-3.5" /> Image
+              </button>
+              <button
+                type="button"
+                onClick={() => projectFileUploadInputRef.current?.click()}
+                title="Attach any file (.bib, .tex, .sty, .csv, code, .pdf, images) to this LaTeX project"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-1 text-[11px] font-semibold text-[#115E59] transition hover:border-[#0F766E] hover:bg-[#CCFBF1]"
+              >
+                <Paperclip className="h-3.5 w-3.5" /> Attach File
+              </button>
+              <div className="mx-1 h-5 w-px bg-[#DCE5E6]" />
               <button
                 type="button"
                 onClick={() => insertAtCursor("", ["\\textbf{", "}"])}
@@ -1386,115 +2049,589 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
         {dragOver && (
           <div className="pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#0F766E] bg-[#F0FDFA]/92 text-center backdrop-blur-xs">
             <Upload className="h-8 w-8 text-[#0F766E]" />
-            <div className="mt-2 text-sm font-bold text-[#115E59]">Drop .tex file to open</div>
+            <div className="mt-2 text-sm font-bold text-[#115E59]">
+              Drop images, .bib, .tex, .sty, .csv, .pdf, code, or .zip project
+            </div>
+            <div className="mt-1 text-xs text-[#475569]">
+              Images are automatically attached &amp; inserted as figures
+            </div>
           </div>
         )}
 
-        {/* Collapsible Outline Sidebar */}
-        {outlineOpen && (
-          <aside className="hidden w-56 shrink-0 flex-col border-r border-[#DCE5E6] bg-white md:flex">
-            <div className="border-b border-[#EEF3F4] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-              Document Outline ({compiled.outline.length})
+        {/* Collapsible Project Files & Document Outline Sidebar */}
+        {sidebarTab && (
+          <aside className="flex w-60 shrink-0 flex-col border-r border-[#DCE5E6] bg-white">
+            {/* Sidebar Mode Switcher */}
+            <div className="flex items-center border-b border-[#EEF3F4] bg-[#F8FAFB] p-1.5">
+              <button
+                type="button"
+                onClick={() => setSidebarTab("files")}
+                className={`flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                  sidebarTab === "files"
+                    ? "bg-white text-[#0F766E] shadow-2xs"
+                    : "text-[#64748B] hover:text-[#0F172A]"
+                }`}
+              >
+                <FolderOpen className="h-3 w-3" />
+                <span>Files</span>
+                <span className="rounded-full bg-[#0F766E]/10 px-1.5 font-mono-code text-[9.5px] text-[#0F766E]">
+                  {projectFiles.length + 1}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab("outline")}
+                className={`flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                  sidebarTab === "outline"
+                    ? "bg-white text-[#0F766E] shadow-2xs"
+                    : "text-[#64748B] hover:text-[#0F172A]"
+                }`}
+              >
+                <ListTree className="h-3 w-3" />
+                <span>Outline</span>
+              </button>
             </div>
-            <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
-              {compiled.outline.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#DCE5E6] bg-[#F8FAFC] p-3 text-[11px] text-[#64748B]">
-                  Add <code className="font-mono-code text-[#0F766E]">\section&#123;...&#125;</code> headings to build a live outline.
+
+            {sidebarTab === "files" ? (
+              <>
+                <div className="flex items-center gap-1.5 border-b border-[#EEF3F4] px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => projectFileUploadInputRef.current?.click()}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0F766E] px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-[#115E59]"
+                    title="Upload images, .bib, .tex, .sty, .csv, code, .pdf, or any file"
+                  >
+                    <Upload className="h-3 w-3" /> Upload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => imageUploadInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2 py-1 text-[11px] font-semibold text-[#115E59] transition hover:border-[#0F766E]"
+                    title="Upload & insert an image"
+                  >
+                    <ImagePlus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewFileOpen((v) => !v)}
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                      newFileOpen
+                        ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
+                        : "border-[#DCE5E6] bg-white text-[#475569] hover:border-[#0F766E]"
+                    }`}
+                    title="Create a new .tex, .bib, .sty, .csv, or text file"
+                  >
+                    <Plus className="h-3 w-3" /> New
+                  </button>
                 </div>
-              ) : (
-                compiled.outline.map((item) => (
+
+                {newFileOpen && (
+                  <div className="border-b border-[#EEF3F4] bg-[#F8FAFC] p-2.5 text-[11px]">
+                    <div className="mb-1.5 flex flex-wrap gap-1">
+                      {NEW_PROJECT_FILE_TEMPLATES.map((tpl) => (
+                        <button
+                          key={tpl.ext}
+                          type="button"
+                          onClick={() => setNewFilePath(tpl.defaultPath)}
+                          className="rounded border border-[#CBD9DC] bg-white px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[#334155] hover:border-[#0F766E] hover:text-[#0F766E]"
+                        >
+                          {tpl.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        value={newFilePath}
+                        onChange={(e) => setNewFilePath(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleCreateNewProjectFile();
+                          if (e.key === "Escape") setNewFileOpen(false);
+                        }}
+                        placeholder="e.g. sections/intro.tex"
+                        className="min-w-0 flex-1 rounded-md border border-[#CBD9DC] bg-white px-2 py-1 font-mono-code text-[11px] text-[#0F172A] outline-none focus:border-[#0F766E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCreateNewProjectFile}
+                        className="rounded-md bg-[#0F766E] p-1 text-white hover:bg-[#115E59]"
+                        title="Create file"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex-1 space-y-1 overflow-y-auto p-2">
+                  {/* Main .tex Entry */}
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => jumpToLine(item.line, item.id)}
-                    className={`flex w-full items-baseline gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[#F0FDFA] hover:text-[#0F766E] ${
-                      item.level === 2 ? "pl-5" : item.level === 3 ? "pl-8" : "font-semibold text-[#0F172A]"
+                    onClick={() => selectEditorFile(null)}
+                    className={`flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition ${
+                      activeFileId === null
+                        ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F172A] shadow-2xs"
+                        : "border-transparent text-[#334155] hover:bg-[#F8FAFC]"
                     }`}
                   >
-                    {item.number && (
-                      <span className="shrink-0 font-mono-code text-[10px] font-bold text-[#0F766E]">
-                        {item.number}
-                      </span>
-                    )}
-                    <span className="truncate">{item.title}</span>
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#0F766E] text-white">
+                      <Sigma className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono-code text-[11.5px] font-bold">
+                        {fileName}
+                      </div>
+                      <div className="text-[10px] text-[#64748B]">Main document</div>
+                    </div>
+                    <span className="rounded bg-[#0F766E]/12 px-1 py-0.5 font-mono-code text-[9px] font-bold text-[#0F766E]">
+                      MAIN
+                    </span>
                   </button>
-                ))
-              )}
-            </div>
-            <div className="border-t border-[#EEF3F4] p-2.5">
-              <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-                Starter Templates
-              </div>
-              <div className="space-y-1">
-                {LATEX_TEMPLATES.slice(0, 4).map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => {
-                      onChange(
-                        {
-                          ...data,
-                          source: tpl.source,
-                          templateId: tpl.id,
-                          paperSize: tpl.paperSize,
-                          theme: tpl.theme,
-                        },
-                        `${tpl.category} · LaTeX`
+
+                  {/* Attached Project Files */}
+                  {projectFiles.length === 0 ? (
+                    <div className="mt-2 rounded-xl border border-dashed border-[#CBD9DC] bg-[#F8FAFC] p-3 text-center text-[11px] text-[#64748B]">
+                      <div className="font-semibold text-[#334155]">No extra files yet</div>
+                      <p className="mt-1 leading-relaxed">
+                        Attach images (PNG, JPG, SVG, WebP),{" "}
+                        <code className="font-mono-code text-[#0F766E]">.bib</code>,{" "}
+                        <code className="font-mono-code text-[#0F766E]">.tex</code>,{" "}
+                        <code className="font-mono-code text-[#0F766E]">.sty</code>,{" "}
+                        <code className="font-mono-code text-[#0F766E]">.csv</code>, code, or{" "}
+                        <code className="font-mono-code text-[#0F766E]">.pdf</code> files — or paste/drop an image anywhere.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => imageUploadInputRef.current?.click()}
+                        className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-[#99F6E4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] hover:bg-[#F0FDFA]"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" /> Add Image
+                      </button>
+                    </div>
+                  ) : (
+                    projectFiles.map((pf) => {
+                      const isSelected = activeFileId === pf.id;
+                      const thumbUrl =
+                        assetUrls[pf.id] ||
+                        (pf.blobKey ? assetUrls[pf.blobKey] : "") ||
+                        pf.dataUrl ||
+                        "";
+                      const slashIdx = pf.path.lastIndexOf("/");
+                      const folderPart = slashIdx >= 0 ? pf.path.slice(0, slashIdx + 1) : "";
+                      const basePart = slashIdx >= 0 ? pf.path.slice(slashIdx + 1) : pf.path;
+                      const isRenaming = renamingFileId === pf.id;
+
+                      return (
+                        <div
+                          key={pf.id}
+                          className={`group rounded-lg border p-1.5 transition ${
+                            isSelected
+                              ? "border-[#0F766E] bg-[#F0FDFA]"
+                              : "border-transparent hover:border-[#E2E8F0] hover:bg-[#F8FAFC]"
+                          }`}
+                        >
+                          {isRenaming ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") handleCommitRenameProjectFile(pf);
+                                  if (e.key === "Escape") setRenamingFileId(null);
+                                }}
+                                onBlur={() => handleCommitRenameProjectFile(pf)}
+                                className="min-w-0 flex-1 rounded border border-[#0F766E] bg-white px-1.5 py-0.5 font-mono-code text-[11px] text-[#0F172A] outline-none"
+                              />
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => selectEditorFile(pf.id)}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              >
+                                {pf.kind === "image" && thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={pf.path}
+                                    className="h-7 w-7 shrink-0 rounded border border-[#DCE5E6] bg-white object-cover"
+                                  />
+                                ) : (
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-[#E2E8F0] bg-white">
+                                    {renderProjectFileIcon(pf.kind)}
+                                  </span>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className="truncate font-mono-code text-[11px] font-semibold text-[#0F172A]"
+                                    title={pf.path}
+                                  >
+                                    {folderPart && (
+                                      <span className="font-normal text-[#94A3B8]">
+                                        {folderPart}
+                                      </span>
+                                    )}
+                                    {basePart}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-[9.5px] text-[#64748B]">
+                                    <span>{formatBytesShort(pf.size)}</span>
+                                    {pf.width && pf.height && (
+                                      <span>
+                                        · {pf.width}×{pf.height}
+                                      </span>
+                                    )}
+                                    {pf.pageCount && (
+                                      <span>
+                                        · {pf.pageCount}p
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+                            </div>
+                          )}
+
+                          {!isRenaming && (
+                            <div className="mt-1 flex items-center justify-end gap-0.5 opacity-85 group-hover:opacity-100">
+                              <button
+                                type="button"
+                                onClick={() => insertProjectFileIntoMain(pf)}
+                                title={`Insert reference to ${pf.path} in main .tex`}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#0F766E] hover:bg-[#CCFBF1]"
+                              >
+                                <Plus className="h-2.5 w-2.5" /> Insert
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingFileId(pf.id);
+                                  setRenameDraft(pf.path);
+                                }}
+                                title="Rename / move path"
+                                className="rounded p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadProjectFile(pf)}
+                                title="Download file"
+                                className="rounded p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+                              >
+                                <Download className="h-2.5 w-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteProjectFile(pf)}
+                                title="Remove file from project"
+                                className="rounded p-1 text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
-                      onRename(`${tpl.name}.tex`);
-                      flash(`Loaded "${tpl.name}"`);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 text-left text-[11px] font-medium transition ${
-                      data.templateId === tpl.id
-                        ? "border-[#0F766E] bg-[#F0FDFA] text-[#115E59]"
-                        : "border-[#E6EEEE] bg-[#F8FAFB] text-[#334155] hover:border-[#0F766E]"
-                    }`}
-                  >
-                    <span className="truncate">{tpl.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+                    })
+                  )}
+                </div>
+
+                <div className="border-t border-[#EEF3F4] bg-[#F8FAFB] px-2.5 py-2 text-[10px] text-[#64748B]">
+                  Tip: Use <code className="font-mono-code text-[#0F766E]">\includegraphics</code>,{" "}
+                  <code className="font-mono-code text-[#0F766E]">\input</code>,{" "}
+                  <code className="font-mono-code text-[#0F766E]">\bibliography</code>, or paste an image with{" "}
+                  <kbd className="rounded bg-white px-1 ring-1 ring-[#DCE5E6]">Ctrl+V</kbd>.
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="border-b border-[#EEF3F4] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                  Document Outline ({compiled.outline.length})
+                </div>
+                <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+                  {compiled.outline.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#DCE5E6] bg-[#F8FAFC] p-3 text-[11px] text-[#64748B]">
+                      Add <code className="font-mono-code text-[#0F766E]">\section&#123;...&#125;</code> headings to build a live outline.
+                    </div>
+                  ) : (
+                    compiled.outline.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpToLine(item.line, item.id)}
+                        className={`flex w-full items-baseline gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[#F0FDFA] hover:text-[#0F766E] ${
+                          item.level === 2 ? "pl-5" : item.level === 3 ? "pl-8" : "font-semibold text-[#0F172A]"
+                        }`}
+                      >
+                        {item.number && (
+                          <span className="shrink-0 font-mono-code text-[10px] font-bold text-[#0F766E]">
+                            {item.number}
+                          </span>
+                        )}
+                        <span className="truncate">{item.title}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+                <div className="border-t border-[#EEF3F4] p-2.5">
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                    Starter Templates
+                  </div>
+                  <div className="space-y-1">
+                    {LATEX_TEMPLATES.slice(0, 4).map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          selectEditorFile(null);
+                          onChange(
+                            {
+                              ...data,
+                              source: tpl.source,
+                              templateId: tpl.id,
+                              paperSize: tpl.paperSize,
+                              theme: tpl.theme,
+                            },
+                            `${tpl.category} · LaTeX`
+                          );
+                          onRename(`${tpl.name}.tex`);
+                          flash(`Loaded "${tpl.name}"`);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 text-left text-[11px] font-medium transition ${
+                          data.templateId === tpl.id
+                            ? "border-[#0F766E] bg-[#F0FDFA] text-[#115E59]"
+                            : "border-[#E6EEEE] bg-[#F8FAFB] text-[#334155] hover:border-[#0F766E]"
+                        }`}
+                      >
+                        <span className="truncate">{tpl.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
           </aside>
         )}
 
-        {/* Code Editor Pane */}
+        {/* Code Editor / Binary Asset Inspector Pane */}
         {(viewMode === "code" || viewMode === "split") && (
           <div
             className={`flex min-w-0 flex-1 flex-col bg-[#0F172A] text-[#E2E8F0] ${
               viewMode === "split" ? "border-r border-[#1E293B]" : ""
             }`}
           >
-            <div className="flex items-center justify-between border-b border-[#1E293B] bg-[#131D31] px-3 py-1.5 text-[11px] text-[#94A3B8]">
-              <span className="font-mono-code font-semibold text-[#5EEAD4]">
-                LaTeX Source · {lineCount} lines
-              </span>
-              <div className="flex items-center gap-2">
-                {activePrediction && (
-                  <span className="hidden items-center gap-1 rounded bg-[#1E293B] px-1.5 py-0.5 font-mono-code text-[10px] text-[#5EEAD4] sm:inline-flex">
-                    Tab ↹ {activePrediction.label}
+            <div className="flex items-center justify-between gap-2 border-b border-[#1E293B] bg-[#131D31] px-3 py-1.5 text-[11px] text-[#94A3B8]">
+              <div className="flex min-w-0 items-center gap-2">
+                {activeProjectFile ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => selectEditorFile(null)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-[#1E293B] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1] transition hover:bg-[#334155] hover:text-white"
+                      title={`Return to ${fileName}`}
+                    >
+                      <ArrowLeft className="h-3 w-3" /> Main
+                    </button>
+                    <span className="truncate font-mono-code font-semibold text-[#5EEAD4]">
+                      {activeProjectFile.path}
+                    </span>
+                    <span className="hidden shrink-0 rounded bg-[#1E293B] px-1.5 py-0.5 font-mono-code text-[9.5px] uppercase text-[#94A3B8] sm:inline">
+                      {activeProjectFile.kind}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate font-mono-code font-semibold text-[#5EEAD4]">
+                    {fileName} · {lineCount} lines
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAutocompleteEnabled((v) => !v);
-                    setDismissedKey(null);
-                  }}
-                  title="Toggle VS Code-style Tab autocomplete predictions"
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                    autocompleteEnabled
-                      ? "bg-[#134E4A]/70 text-[#5EEAD4] hover:bg-[#134E4A]"
-                      : "bg-[#1E293B] text-[#64748B] hover:text-[#CBD5E1]"
-                  }`}
-                >
-                  <Sparkles className="h-3 w-3" />
-                  <span>Tab Predict</span>
-                </button>
-                <span className="font-mono-code">Ln {cursorLine}</span>
               </div>
+
+              {!isInspectingBinaryAsset && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {activeProjectFile && (
+                    <button
+                      type="button"
+                      onClick={() => insertProjectFileIntoMain(activeProjectFile)}
+                      className="inline-flex items-center gap-1 rounded bg-[#134E4A] px-1.5 py-0.5 text-[10px] font-semibold text-[#5EEAD4] hover:bg-[#0F766E] hover:text-white"
+                      title={`Insert reference to ${activeProjectFile.path} in ${fileName}`}
+                    >
+                      <Plus className="h-3 w-3" /> Insert in main
+                    </button>
+                  )}
+                  {activePrediction && (
+                    <span className="hidden items-center gap-1 rounded bg-[#1E293B] px-1.5 py-0.5 font-mono-code text-[10px] text-[#5EEAD4] sm:inline-flex">
+                      Tab ↹ {activePrediction.label}
+                    </span>
+                  )}
+                  {autocompleteAllowedInActiveFile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutocompleteEnabled((v) => !v);
+                        setDismissedKey(null);
+                      }}
+                      title="Toggle VS Code-style Tab autocomplete predictions"
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                        autocompleteEnabled
+                          ? "bg-[#134E4A]/70 text-[#5EEAD4] hover:bg-[#134E4A]"
+                          : "bg-[#1E293B] text-[#64748B] hover:text-[#CBD5E1]"
+                      }`}
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>Tab Predict</span>
+                    </button>
+                  )}
+                  <span className="font-mono-code">Ln {cursorLine}</span>
+                </div>
+              )}
             </div>
 
+            {isInspectingBinaryAsset && activeProjectFile ? (
+              <div className="flex flex-1 flex-col overflow-y-auto bg-[#0F172A] p-5 text-[#E2E8F0]">
+                {/* Preview Stage */}
+                <div className="flex min-h-[220px] flex-1 items-center justify-center rounded-xl border border-[#1E293B] bg-[#0B1120] p-4">
+                  {activeAssetPreviewUrl ? (
+                    <img
+                      src={activeAssetPreviewUrl}
+                      alt={activeProjectFile.path}
+                      className="max-h-[380px] max-w-full rounded border border-[#334155] bg-white object-contain shadow-lg"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-2 text-center text-[#94A3B8]">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#334155] bg-[#131D31]">
+                        {renderProjectFileIcon(activeProjectFile.kind)}
+                      </div>
+                      <div className="font-mono-code text-xs font-semibold text-white">
+                        {activeProjectFile.path}
+                      </div>
+                      <div className="text-[11px]">
+                        {activeProjectFile.mimeType} · {formatBytesShort(activeProjectFile.size)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Metadata & Quick Insert Panel */}
+                <div className="mt-4 space-y-3 rounded-xl border border-[#1E293B] bg-[#131D31] p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono-code text-xs font-bold text-white">
+                        {activeProjectFile.path}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#94A3B8]">
+                        {activeProjectFile.mimeType} · {formatBytesShort(activeProjectFile.size)}
+                        {activeProjectFile.width && activeProjectFile.height
+                          ? ` · ${activeProjectFile.width} × ${activeProjectFile.height} px`
+                          : ""}
+                        {activeProjectFile.pageCount
+                          ? ` · ${activeProjectFile.pageCount} page${
+                              activeProjectFile.pageCount === 1 ? "" : "s"
+                            }`
+                          : ""}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadProjectFile(activeProjectFile)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-[11px] font-semibold text-[#E2E8F0] hover:border-[#5EEAD4]"
+                      >
+                        <Download className="h-3 w-3" /> Download
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProjectFile(activeProjectFile)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#7F1D1D] bg-[#450A0A]/50 px-2.5 py-1 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#7F1D1D]"
+                      >
+                        <Trash2 className="h-3 w-3" /> Remove
+                      </button>
+                    </div>
+                  </div>
+
+                  {(activeProjectFile.kind === "image" || activeProjectFile.kind === "pdf") && (
+                    <div className="space-y-2.5 border-t border-[#1E293B] pt-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-[#94A3B8]">Width:</span>
+                        {[
+                          { label: "40%", val: "0.4\\textwidth" },
+                          { label: "60%", val: "0.6\\textwidth" },
+                          { label: "80%", val: "0.8\\textwidth" },
+                          { label: "100%", val: "\\textwidth" },
+                        ].map((w) => (
+                          <button
+                            key={w.label}
+                            type="button"
+                            onClick={() => setAssetInsertWidth(w.val)}
+                            className={`rounded-md border px-2 py-0.5 font-mono-code text-[10.5px] font-semibold transition ${
+                              assetInsertWidth === w.val
+                                ? "border-[#5EEAD4] bg-[#134E4A] text-[#5EEAD4]"
+                                : "border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#5EEAD4]"
+                            }`}
+                          >
+                            {w.label}
+                          </button>
+                        ))}
+                        <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#CBD5E1]">
+                          <input
+                            type="checkbox"
+                            checked={assetWrapFigure}
+                            onChange={(e) => setAssetWrapFigure(e.target.checked)}
+                            className="accent-[#0F766E]"
+                          />
+                          Figure + Caption
+                        </label>
+                      </div>
+
+                      {assetWrapFigure && (
+                        <input
+                          value={assetInsertCaption}
+                          onChange={(e) => setAssetInsertCaption(e.target.value)}
+                          placeholder="Figure caption..."
+                          className="w-full rounded-lg border border-[#334155] bg-[#0F172A] px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#5EEAD4]"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  <pre className="overflow-x-auto rounded-lg border border-[#1E293B] bg-[#0B1120] p-2.5 font-mono-code text-[11px] leading-relaxed text-[#5EEAD4]">
+                    {activeAssetSnippetPreview}
+                  </pre>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        insertProjectFileIntoMain(activeProjectFile, {
+                          width: assetInsertWidth,
+                          caption: assetInsertCaption,
+                          wrapInFigure: assetWrapFigure,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#14B8A6]"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Insert into {fileName}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(activeAssetSnippetPreview);
+                        flash("Copied LaTeX snippet to clipboard");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#334155] bg-[#1E293B] px-3 py-1.5 text-xs font-semibold text-[#E2E8F0] hover:border-[#5EEAD4]"
+                    >
+                      <Copy className="h-3.5 w-3.5" /> Copy Snippet
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectEditorFile(null)}
+                      className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#94A3B8] hover:text-white"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Back to {fileName}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               {(data.showLineNumbers ?? true) && (
                 <div
@@ -1559,11 +2696,12 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                         .filter((s) => s > newStart && s <= nextVal.length);
                     }
                     setDismissedKey(null);
-                    updateData({ source: nextVal });
+                    updateActiveText(nextVal);
                     setCaret({ start: newStart, end: e.target.selectionEnd ?? newStart });
                     setCursorLine(nextVal.slice(0, newStart).split(/\r?\n/).length);
                   }}
                   onKeyDown={handleEditorKeyDown}
+                  onPaste={handleEditorPaste}
                   onClick={(e) => {
                     tabStopsRef.current = [];
                     syncCaretFromTextarea(e.currentTarget);
@@ -1680,6 +2818,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                 )}
               </div>
             </div>
+            )}
           </div>
         )}
 
@@ -2174,6 +3313,19 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                 <span>CTAN Auto-Packages</span>
               </>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarTab((cur) => (cur === "files" ? null : "files"))}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 font-semibold text-[#475569] transition hover:bg-[#E2E8F0]"
+            title="Manage attached project files (images, .bib, .tex, .sty, .csv, .pdf)"
+          >
+            <FolderOpen className="h-3 w-3 text-[#0F766E]" />
+            <span>
+              {projectFiles.length === 0
+                ? "Project Files"
+                : `${projectFiles.length} ${projectFiles.length === 1 ? "file" : "files"}`}
+            </span>
           </button>
           <span>{compiled.wordCount} {t("editor.words")}</span>
           <span>·</span>

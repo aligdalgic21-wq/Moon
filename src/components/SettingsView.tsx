@@ -19,6 +19,7 @@ import {
   Upload,
 } from "lucide-react";
 import type {
+  MoonLatexData,
   MoonPdfData,
   ScratchpadNote,
   SheetCurrencyCode,
@@ -31,6 +32,7 @@ import {
   estimateWorkspaceStorageBytes,
 } from "../services/storage";
 import { loadPdfBinary } from "../services/pdfBlobStore";
+import { bytesToDataUrl, loadLatexAssetBytes } from "../services/latexAssetStore";
 import { triggerFileDownload } from "../utils/pdfExport";
 import { uint8ToBase64 } from "../utils/samplePdf";
 import { clampFontSize } from "../utils/fonts";
@@ -200,6 +202,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   },
                 };
               }
+            }
+          }
+          if (f.kind === "latex" && f.data && typeof f.data === "object") {
+            const latexData = f.data as MoonLatexData;
+            if (Array.isArray(latexData.files) && latexData.files.length > 0) {
+              const hydratedFiles = await Promise.all(
+                latexData.files.map(async (af) => {
+                  if (!af.dataUrl && af.blobKey && af.textContent === undefined) {
+                    const rec = await loadLatexAssetBytes(af.blobKey);
+                    if (rec && rec.bytes.byteLength > 0) {
+                      return {
+                        ...af,
+                        dataUrl: bytesToDataUrl(rec.bytes, rec.mimeType || af.mimeType),
+                      };
+                    }
+                  }
+                  return af;
+                })
+              );
+              return { ...f, data: { ...latexData, files: hydratedFiles } };
             }
           }
           return f;
