@@ -262,21 +262,33 @@ function escapeHtmlAttr(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 
-const SUSPICIOUS_HTML_RE =
-  /<(script|iframe|object|embed|svg|math|base|meta|link|form)\b|\son[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
+function safeCssValue(raw: string | undefined | null, fallback: string): string {
+  const val = String(raw ?? "").trim();
+  if (!val || /[<>{};\\]|\/\*|\*\/|expression\s*\(|javascript\s*:/i.test(val)) {
+    return fallback;
+  }
+  return val;
+}
 
 function stripUnsafeEditorHtml(html: string): string {
-  if (!html || !SUSPICIOUS_HTML_RE.test(html) || typeof DOMParser === "undefined") {
+  if (!html) return html;
+  if (!html.includes("<") && !html.includes(">")) {
     return html;
+  }
+  if (typeof DOMParser === "undefined") {
+    return html
+      .replace(/<(script|style|iframe|object|embed|svg|math|base|meta|link|form|template)\b[\s\S]*?<\/\1\s*>/gi, "")
+      .replace(/<(script|style|iframe|object|embed|svg|math|base|meta|link|form|template)\b[^>]*\/?>/gi, "")
+      .replace(/[\s/]on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, " ");
   }
   const doc = new DOMParser().parseFromString(html, "text/html");
   doc.body
-    .querySelectorAll("script,iframe,object,embed,svg,math,base,meta,link,form")
+    .querySelectorAll("script,style,iframe,object,embed,svg,math,base,meta,link,form,template")
     .forEach((el) => el.remove());
   doc.body.querySelectorAll("*").forEach((el) => {
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith("on")) {
+      if (name.startsWith("on") || name === "srcdoc") {
         el.removeAttribute(attr.name);
         continue;
       }
@@ -285,13 +297,18 @@ function stripUnsafeEditorHtml(html: string): string {
         name === "src" ||
         name === "xlink:href" ||
         name === "action" ||
-        name === "formaction"
+        name === "formaction" ||
+        name === "poster" ||
+        name === "background"
       ) {
         const cleaned = attr.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
         if (
           cleaned.startsWith("javascript:") ||
           cleaned.startsWith("vbscript:") ||
-          cleaned.startsWith("data:text/html")
+          cleaned.startsWith("data:text/html") ||
+          cleaned.startsWith("data:image/svg+xml") ||
+          cleaned.startsWith("data:application/xhtml") ||
+          cleaned.startsWith("data:text/xml")
         ) {
           el.removeAttribute(attr.name);
         }
@@ -720,15 +737,18 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
 
   const handleExportHtml = () => {
     const st = docStyle;
-    const bgCss = st.pageBgEnd
-      ? `background:linear-gradient(${st.pageBgAngle}deg, ${st.pageBg}, ${st.pageBgEnd});`
-      : `background:${st.pageBg};`;
+    const pageBg = safeCssValue(st.pageBg, "#ffffff");
+    const pageBgEnd = st.pageBgEnd ? safeCssValue(st.pageBgEnd, "") : "";
+    const pageBgAngle = Number.isFinite(st.pageBgAngle) ? st.pageBgAngle : 180;
+    const bgCss = pageBgEnd
+      ? `background:linear-gradient(${pageBgAngle}deg, ${pageBg}, ${pageBgEnd});`
+      : `background:${pageBg};`;
     const pagesHtml = pages
       .map(
         (pg, idx) =>
           `<article class="page">${
             data.headerText ? `<header>${escapeHtmlAttr(data.headerText)}</header>` : ""
-          }<div class="content">${pg}</div>${
+          }<div class="content">${stripUnsafeEditorHtml(pg)}</div>${
             data.footerText || data.showPageNumbers
               ? `<footer><span>${escapeHtmlAttr(data.footerText)}</span>${
                   data.showPageNumbers ? `<span>Page ${idx + 1} of ${pages.length}</span>` : ""
@@ -739,18 +759,18 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
       .join("\n");
 
     const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlAttr(fileName)}</title><style>
-body{margin:0;padding:32px;background:#f3f4f6;font-family:${formatFontStack(data.fontFamily)};font-size:${data.fontSize};color:${st.textColor};line-height:${st.lineHeight};letter-spacing:${st.letterSpacing}em;}
-.page{max-width:${pageWidthPx}px;margin:0 auto 28px;${bgCss}border:${st.pageBorderWidth}px ${st.pageBorderStyle} ${st.pageBorderColor || "transparent"};border-radius:${st.pageRadius}px;padding:48px 56px;box-shadow:0 8px 24px rgba(15,23,42,.1);}
-h1,h2,h3{font-family:${formatFontStack(st.headingFont)};color:${st.headingColor};}
-h2{${st.headingUnderline ? `border-bottom:2px solid ${hexToRgba(st.chromeColor, 0.28)};padding-bottom:4px;` : ""}}
-p{margin:${st.paragraphSpacing}em 0;}
-blockquote{border-left:3.5px solid ${st.calloutBorderColor};background:${st.calloutBg};color:${st.calloutTextColor};padding:12px 16px;border-radius:0 ${st.calloutRadius}px ${st.calloutRadius}px 0;font-style:italic;}
+body{margin:0;padding:32px;background:#f3f4f6;font-family:${safeCssValue(formatFontStack(data.fontFamily), "sans-serif")};font-size:${safeCssValue(data.fontSize, "15px")};color:${safeCssValue(st.textColor, "#1f2937")};line-height:${Number.isFinite(st.lineHeight) ? st.lineHeight : 1.65};letter-spacing:${Number.isFinite(st.letterSpacing) ? st.letterSpacing : 0}em;}
+.page{max-width:${pageWidthPx}px;margin:0 auto 28px;${bgCss}border:${Number.isFinite(st.pageBorderWidth) ? st.pageBorderWidth : 0}px ${safeCssValue(st.pageBorderStyle, "solid")} ${safeCssValue(st.pageBorderColor || "transparent", "transparent")};border-radius:${Number.isFinite(st.pageRadius) ? st.pageRadius : 0}px;padding:48px 56px;box-shadow:0 8px 24px rgba(15,23,42,.1);}
+h1,h2,h3{font-family:${safeCssValue(formatFontStack(st.headingFont), "sans-serif")};color:${safeCssValue(st.headingColor, "#111827")};}
+h2{${st.headingUnderline ? `border-bottom:2px solid ${safeCssValue(hexToRgba(st.chromeColor, 0.28), "rgba(0,0,0,0.2)")};padding-bottom:4px;` : ""}}
+p{margin:${Number.isFinite(st.paragraphSpacing) ? st.paragraphSpacing : 0.75}em 0;}
+blockquote{border-left:3.5px solid ${safeCssValue(st.calloutBorderColor, "#cbd5e1")};background:${safeCssValue(st.calloutBg, "#f8fafc")};color:${safeCssValue(st.calloutTextColor, "#334155")};padding:12px 16px;border-radius:0 ${Number.isFinite(st.calloutRadius) ? st.calloutRadius : 6}px ${Number.isFinite(st.calloutRadius) ? st.calloutRadius : 6}px 0;font-style:italic;}
 table{width:100%;border-collapse:collapse;margin:16px 0;}
-th,td{border:1px solid ${st.tableBorderColor};padding:8px 12px;text-align:left;}
-th{background:${st.tableHeaderBg};color:${st.tableHeaderText};}
-hr{border:none;border-top:1.5px solid ${st.dividerColor};}
-header,footer{color:${st.mutedColor};font-size:12px;text-align:${st.headerFooterAlign};}
-footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12px;border-top:1px solid ${st.dividerColor};}
+th,td{border:1px solid ${safeCssValue(st.tableBorderColor, "#cbd5e1")};padding:8px 12px;text-align:left;}
+th{background:${safeCssValue(st.tableHeaderBg, "#f8fafc")};color:${safeCssValue(st.tableHeaderText, "#0f172a")};}
+hr{border:none;border-top:1.5px solid ${safeCssValue(st.dividerColor, "#e2e8f0")};}
+header,footer{color:${safeCssValue(st.mutedColor, "#64748b")};font-size:12px;text-align:${safeCssValue(st.headerFooterAlign, "left")};}
+footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12px;border-top:1px solid ${safeCssValue(st.dividerColor, "#e2e8f0")};}
 </style></head><body>${pagesHtml}</body></html>`;
     triggerFileDownload(htmlDoc, `${fileName}.html`, "text/html");
     flash("Exported styled HTML document");

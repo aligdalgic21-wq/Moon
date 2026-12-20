@@ -7,7 +7,7 @@ import {
 } from "../services/latexPackageManager";
 import {
   getCachedLatexAssetUrl,
-  isSafeDisplayImageDataUrl,
+  sanitizeDisplayImageDataUrl,
   svgTextToSafeDataUrl,
 } from "../services/latexAssetStore";
 import {
@@ -1417,30 +1417,35 @@ function isEscapedChar(line: string, index: number): boolean {
 }
 
 function stripLatexComments(source: string): string {
-  let inVerbatim = false;
+  let verbatimEnv: string | null = null;
   return source
     .split(/\r?\n/)
     .map((line) => {
-      if (inVerbatim) {
-        if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) {
-          inVerbatim = false;
+      if (verbatimEnv) {
+        const endRx = new RegExp(`\\\\end\\{${verbatimEnv.replace("*", "\\*")}\\}`);
+        if (endRx.test(line)) {
+          verbatimEnv = null;
         }
         return line;
       }
-      const vb = /\\begin\{(verbatim|lstlisting|minted)\}/.exec(line);
-      if (vb) {
-        const rest = line.slice(vb.index + vb[0].length);
-        if (!/\\end\{(verbatim|lstlisting|minted)\}/.test(rest)) {
-          inVerbatim = true;
-        }
-        return line;
-      }
+      // Strip unescaped % comments FIRST so a commented-out "% \begin{verbatim}" never disables comment stripping
+      let uncommented = line;
       for (let i = 0; i < line.length; i++) {
         if (line[i] === "%" && !isEscapedChar(line, i)) {
-          return line.slice(0, i);
+          uncommented = line.slice(0, i);
+          break;
         }
       }
-      return line;
+      const vb = /\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(uncommented);
+      if (vb) {
+        const env = vb[1];
+        const rest = uncommented.slice(vb.index + vb[0].length);
+        const endRx = new RegExp(`\\\\end\\{${env.replace("*", "\\*")}\\}`);
+        if (!endRx.test(rest)) {
+          verbatimEnv = env;
+        }
+      }
+      return uncommented;
     })
     .join("\n");
 }
@@ -1816,14 +1821,16 @@ function recordMissingFileWarning(ctx: CompileContext, refPath: string, kindLabe
 
 function resolveProjectImageUrl(file: MoonLatexProjectFile, ctx: CompileContext): string | null {
   const fromMap = ctx.assetUrls[file.id] || (file.blobKey ? ctx.assetUrls[file.blobKey] : "");
-  if (fromMap && isSafeDisplayImageDataUrl(fromMap)) return fromMap;
+  const safeMap = sanitizeDisplayImageDataUrl(fromMap);
+  if (safeMap) return safeMap;
   if (getFileExtension(file.path) === "svg" && typeof file.textContent === "string" && file.textContent.trim()) {
     return svgTextToSafeDataUrl(file.textContent);
   }
-  if (file.dataUrl && isSafeDisplayImageDataUrl(file.dataUrl)) return file.dataUrl;
+  const safeInline = sanitizeDisplayImageDataUrl(file.dataUrl);
+  if (safeInline) return safeInline;
   if (file.blobKey) {
-    const cached = getCachedLatexAssetUrl(file.blobKey);
-    if (cached && isSafeDisplayImageDataUrl(cached)) return cached;
+    const safeCached = sanitizeDisplayImageDataUrl(getCachedLatexAssetUrl(file.blobKey));
+    if (safeCached) return safeCached;
   }
   return null;
 }
@@ -1907,9 +1914,9 @@ function expandProjectTexInputs(
   let out = "";
   let i = 0;
   while (i < src.length) {
-    // Skip verbatim/lstlisting/minted environments untouched
-    if (src.startsWith("\\begin{", i)) {
-      const envM = /^\\begin\{(verbatim|lstlisting|minted)\}/.exec(src.slice(i));
+    // Skip verbatim/verbatim*/lstlisting/minted environments untouched
+    if (src.startsWith("\\begin{", i) && !isEscapedChar(src, i)) {
+      const envM = /^\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(src.slice(i));
       if (envM) {
         const endMarker = `\\end{${envM[1]}}`;
         const endIdx = src.indexOf(endMarker, i + envM[0].length);
@@ -1921,7 +1928,29 @@ function expandProjectTexInputs(
       }
     }
 
-    if (src[i] === "\\") {
+    // Skip inline \verb|...| and \lstinline|...| untouched
+    if (src[i] === "\\" && !isEscapedChar(src, i)) {
+      const verbM = /^\\(verb\*?|lstinline)(?![a-zA-Z])/.exec(src.slice(i));
+      if (verbM) {
+        let cur = i + verbM[0].length;
+        if (verbM[1] === "lstinline" && src[cur] === "[") {
+          const cb = src.indexOf("]", cur);
+          if (cb > cur) cur = cb + 1;
+        }
+        const delim = src[cur];
+        if (delim) {
+          const closeDelim = delim === "{" ? "}" : delim;
+          const endIdx = src.indexOf(closeDelim, cur + 1);
+          if (endIdx > cur) {
+            out += src.slice(i, endIdx + 1);
+            i = endIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (src[i] === "\\" && !isEscapedChar(src, i)) {
       const m = /^\\(input|include|subfile)(?![a-zA-Z])\s*\{/.exec(src.slice(i));
       if (m) {
         const cmd = m[1];
@@ -2305,7 +2334,8 @@ export function compileLatexDocument(
     const payload = rec.payload;
     if (!payload) continue;
     for (const c of payload.colors) {
-      customColors.set(c.name.toLowerCase(), c.css);
+      const safeCss = resolveLatexColor(c.css);
+      if (safeCss) customColors.set(c.name.toLowerCase(), safeCss);
     }
     for (const op of payload.mathOperators) {
       customOperators.set(op.name, { text: op.text, limits: op.limits });
@@ -2958,7 +2988,7 @@ function renderBlocks(
               const lM = /language\s*=\s*([^,\]]+)/i.exec(optStr);
               if (lM && !lang) lang = lM[1].trim();
               const cM = /caption\s*=\s*(?:\{([^}]*)\}|([^,\]]+))/i.exec(optStr);
-              const caption = cM ? (cM[1] ?? cM[2] ?? "").trim() : file.path;
+              const explicitCaption = cM ? (cM[1] ?? cM[2] ?? "").trim() : "";
               const flM = /firstline\s*=\s*(\d+)/i.exec(optStr);
               const llM = /lastline\s*=\s*(\d+)/i.exec(optStr);
               let text = file.textContent ?? "";
@@ -2968,10 +2998,10 @@ function renderBlocks(
                 const endIdx = llM ? Math.min(linesArr.length, parseInt(llM[1], 10)) : linesArr.length;
                 text = linesArr.slice(startIdx, endIdx).join("\n");
               }
-              const header = `<div class="latex-code-header"><span class="latex-code-caption">${renderInline(
-                caption,
-                ctx
-              )}</span>${
+              const captionHtml = explicitCaption
+                ? renderInline(explicitCaption, ctx)
+                : escapeHtml(file.path);
+              const header = `<div class="latex-code-header"><span class="latex-code-caption">${captionHtml}</span>${
                 lang
                   ? `<span class="latex-code-lang">${escapeHtml(lang)}</span>`
                   : `<span class="latex-code-lang">${escapeHtml(getFileExtension(file.path) || "TEXT")}</span>`
@@ -3679,31 +3709,85 @@ function renderEnvironment(
       const cb = body.indexOf("]");
       if (cb > 0) body = body.slice(cb + 1);
     }
+    // Find top-level \caption and \label (ignoring nested environments like subfigure/subtable)
     let captionHtml = "";
-    const capMatch = /\\caption(?:\s*\[[^\]]*\])?\s*\{/.exec(body);
-    if (capMatch) {
-      const braceStart = capMatch.index + capMatch[0].length - 1;
-      const grp = readBalancedBraces(body, braceStart);
-      if (grp) {
-        const num = baseFloat === "figure" ? ++ctx.figCount : ++ctx.tblCount;
-        const prefix =
-          baseFloat === "figure"
-            ? `${ctx.pageLayout.locale.figure} ${num}`
-            : `${ctx.pageLayout.locale.table} ${num}`;
-        captionHtml = `<figcaption class="latex-caption"><strong>${escapeHtml(prefix)}:</strong> ${renderInline(
-          grp.value,
-          ctx
-        )}</figcaption>`;
-        const lblM = /\\label\{([^}]+)\}/.exec(body);
-        if (lblM) {
-          const lKey = lblM[1].trim();
-          ctx.labels.set(lKey, String(num));
-          ctx.labelKinds.set(lKey, baseFloat);
+    let topCaptionStart = -1;
+    let topCaptionEnd = -1;
+    let topCaptionValue = "";
+    const topLabels: Array<{ start: number; end: number; key: string }> = [];
+    {
+      let scan = 0;
+      let envDepth = 0;
+      while (scan < body.length) {
+        if (body[scan] === "\\" && !isEscapedChar(body, scan)) {
+          const bM = /^\\begin\{([^}]+)\}/.exec(body.slice(scan));
+          if (bM) {
+            envDepth++;
+            scan += bM[0].length;
+            continue;
+          }
+          const eM = /^\\end\{([^}]+)\}/.exec(body.slice(scan));
+          if (eM) {
+            envDepth = Math.max(0, envDepth - 1);
+            scan += eM[0].length;
+            continue;
+          }
+          if (envDepth === 0 && topCaptionStart < 0) {
+            const cM = /^\\caption(?:\s*\[[^\]]*\])?\s*\{/.exec(body.slice(scan));
+            if (cM) {
+              const grp = readBalancedBraces(body, scan + cM[0].length - 1);
+              if (grp) {
+                topCaptionStart = scan;
+                topCaptionEnd = grp.nextPos;
+                topCaptionValue = grp.value;
+                scan = grp.nextPos;
+                continue;
+              }
+            }
+          }
+          if (envDepth === 0) {
+            const lM = /^\\label\{([^}]+)\}/.exec(body.slice(scan));
+            if (lM) {
+              topLabels.push({ start: scan, end: scan + lM[0].length, key: lM[1].trim() });
+              scan += lM[0].length;
+              continue;
+            }
+          }
         }
-        body = body.slice(0, capMatch.index) + body.slice(grp.nextPos);
+        scan++;
       }
     }
-    body = body.replace(/\\label\{[^}]+\}/g, "");
+
+    if (topCaptionStart >= 0) {
+      const num = baseFloat === "figure" ? ++ctx.figCount : ++ctx.tblCount;
+      const prefix =
+        baseFloat === "figure"
+          ? `${ctx.pageLayout.locale.figure} ${num}`
+          : `${ctx.pageLayout.locale.table} ${num}`;
+      captionHtml = `<figcaption class="latex-caption"><strong>${escapeHtml(prefix)}:</strong> ${renderInline(
+        topCaptionValue,
+        ctx
+      )}</figcaption>`;
+      for (const lbl of topLabels) {
+        if (lbl.key) {
+          ctx.labels.set(lbl.key, String(num));
+          ctx.labelKinds.set(lbl.key, baseFloat);
+        }
+      }
+    }
+
+    // Remove ONLY the extracted top-level caption and top-level labels (preserving nested subfigure captions/labels!)
+    const removals: Array<{ start: number; end: number }> = [
+      ...topLabels.map((l) => ({ start: l.start, end: l.end })),
+    ];
+    if (topCaptionStart >= 0) {
+      removals.push({ start: topCaptionStart, end: topCaptionEnd });
+    }
+    removals.sort((a, b) => b.start - a.start);
+    for (const r of removals) {
+      body = body.slice(0, r.start) + body.slice(r.end);
+    }
+
     return `<figure class="latex-float latex-float-${baseFloat}">${renderBlocks(
       body,
       ctx,
@@ -4506,17 +4590,17 @@ function renderInline(src: string, ctx: CompileContext): string {
         }
 
         // Known text-mode symbol fallback (standard + package symbols + fontawesome)
-        if (PACKAGE_TEXT_SYMBOLS[cmd]) {
+        if (Object.prototype.hasOwnProperty.call(PACKAGE_TEXT_SYMBOLS, cmd)) {
           out += escapeHtml(PACKAGE_TEXT_SYMBOLS[cmd]);
           i = after;
           continue;
         }
-        if (GREEK_AND_SYMBOLS[cmd]) {
+        if (Object.prototype.hasOwnProperty.call(GREEK_AND_SYMBOLS, cmd)) {
           out += escapeHtml(GREEK_AND_SYMBOLS[cmd].ch);
           i = after;
           continue;
         }
-        if (PACKAGE_MATH_SYMBOLS[cmd]) {
+        if (Object.prototype.hasOwnProperty.call(PACKAGE_MATH_SYMBOLS, cmd)) {
           out += escapeHtml(PACKAGE_MATH_SYMBOLS[cmd].ch);
           i = after;
           continue;

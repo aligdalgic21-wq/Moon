@@ -6,6 +6,7 @@
 
 export interface ZipEntry {
   name: string;
+  generalPurposeFlag: number;
   compressionMethod: number;
   compressedSize: number;
   uncompressedSize: number;
@@ -13,8 +14,12 @@ export interface ZipEntry {
 }
 
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
+const MAX_INFLATED_ENTRY_BYTES = 50 * 1024 * 1024; // 50 MB safety cap against ZIP bombs
 
 async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+  if (compressed.byteLength === 0) {
+    return new Uint8Array(0);
+  }
   if (typeof DecompressionStream === "undefined") {
     throw new Error("This browser does not support native ZIP decompression.");
   }
@@ -35,8 +40,12 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        chunks.push(value);
         totalLen += value.byteLength;
+        if (totalLen > MAX_INFLATED_ENTRY_BYTES) {
+          void reader.cancel().catch(() => {});
+          throw new Error("Archive entry exceeds maximum safe decompressed size (50 MB).");
+        }
+        chunks.push(value);
       }
     }
     await writePromise;
@@ -120,6 +129,7 @@ export class SimpleZipArchive {
       const sig = this.view.getUint32(pos, true);
       if (sig !== 0x02014b50) break;
 
+      const generalPurposeFlag = this.view.getUint16(pos + 8, true);
       const compressionMethod = this.view.getUint16(pos + 10, true);
       const compressedSize = this.view.getUint32(pos + 20, true);
       const uncompressedSize = this.view.getUint32(pos + 24, true);
@@ -133,6 +143,7 @@ export class SimpleZipArchive {
 
       const meta: ZipEntry = {
         name,
+        generalPurposeFlag,
         compressionMethod,
         compressedSize,
         uncompressedSize,
@@ -157,6 +168,9 @@ export class SimpleZipArchive {
   async readBytes(path: string): Promise<Uint8Array | null> {
     const entry = this.lookup(path);
     if (!entry) return null;
+    if ((entry.generalPurposeFlag & 0x0001) !== 0) {
+      throw new Error(`Encrypted ZIP entry '${path}' is not supported.`);
+    }
 
     const lh = entry.localHeaderOffset;
     if (lh + 30 > this.bytes.length) return null;
@@ -170,9 +184,15 @@ export class SimpleZipArchive {
     const rawSlice = this.bytes.subarray(dataStart, dataEnd);
 
     if (entry.compressionMethod === 0) {
+      if (rawSlice.byteLength > MAX_INFLATED_ENTRY_BYTES) {
+        throw new Error(`Archive entry '${path}' exceeds maximum safe size (50 MB).`);
+      }
       return new Uint8Array(rawSlice);
     }
     if (entry.compressionMethod === 8) {
+      if (entry.compressedSize === 0 || entry.uncompressedSize === 0) {
+        return new Uint8Array(0);
+      }
       return inflateRaw(rawSlice);
     }
     throw new Error(`Unsupported ZIP compression method ${entry.compressionMethod} for ${path}`);

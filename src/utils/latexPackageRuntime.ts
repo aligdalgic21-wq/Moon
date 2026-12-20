@@ -316,20 +316,27 @@ export function parseColorModelSpec(modelRaw: string, specRaw: string): string |
   return null;
 }
 
+const SAFE_HEX_COLOR_RX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
 export function resolveLatexColor(
   raw: string,
   customColors?: Map<string, string>
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (/^#[0-9a-f]{3,6}$/i.test(trimmed)) return trimmed;
+  if (SAFE_HEX_COLOR_RX.test(trimmed)) return trimmed;
 
   const lookupSingle = (token: string): string | null => {
     const key = token.trim().toLowerCase();
     if (!key) return null;
-    if (/^#[0-9a-f]{3,6}$/i.test(key)) return key;
-    if (customColors?.has(key)) return customColors.get(key)!;
-    if (BASE_XCOLORS[key]) return BASE_XCOLORS[key];
+    if (SAFE_HEX_COLOR_RX.test(key)) return key;
+    if (customColors?.has(key)) {
+      const val = customColors.get(key)?.trim() || "";
+      return SAFE_HEX_COLOR_RX.test(val) ? val : null;
+    }
+    if (Object.prototype.hasOwnProperty.call(BASE_XCOLORS, key)) {
+      return BASE_XCOLORS[key];
+    }
     return null;
   };
 
@@ -608,7 +615,7 @@ export function renderFontAwesomeIcon(name: string): string {
     home: "⌂",
     cog: "⚙",
   };
-  const glyph = map[clean] || "◆";
+  const glyph = Object.prototype.hasOwnProperty.call(map, clean) ? map[clean] : "◆";
   return `<span class="latex-fa-icon" title="${escHtml(clean)}">${glyph}</span>`;
 }
 
@@ -734,11 +741,11 @@ export function formatSiunitxUnitHtml(raw: string): string {
         if (Number.isFinite(p)) pendingPower = p;
         continue;
       }
-      if (SI_PREFIXES[cmd]) {
+      if (Object.prototype.hasOwnProperty.call(SI_PREFIXES, cmd)) {
         pendingPrefix += SI_PREFIXES[cmd];
         continue;
       }
-      if (SI_UNITS[cmd]) {
+      if (Object.prototype.hasOwnProperty.call(SI_UNITS, cmd)) {
         const exp = pendingPower !== null ? (negateNext ? -pendingPower : pendingPower) : negateNext ? -1 : undefined;
         tokens.push({ text: pendingPrefix + SI_UNITS[cmd], exp });
         pendingPrefix = "";
@@ -788,24 +795,43 @@ export function formatSiunitxUnitPlain(raw: string): string {
 /* ==================== MHCHEM CHEMICAL FORMULA RENDERER ==================== */
 
 export function renderMhchemHtml(raw: string): string {
-  let s = raw.trim();
-  // Reaction arrows with optional above/below labels: ->[top][bot]
+  // Store trusted generated arrow fragments in a side table keyed by an unspoofable control sentinel
+  const arrowHtmlSlots: string[] = [];
+  const makeSlot = (html: string): string => {
+    const idx = arrowHtmlSlots.length;
+    arrowHtmlSlots.push(html);
+    return `\u0000CHEMARROW${idx}\u0000`;
+  };
+
+  let s = raw.trim().replace(/\u0000/g, "");
+  // Match labeled reaction arrows BEFORE bare arrows so <=>[top][bot] is reachable
+  s = s.replace(/<=>\[([^\]]*)\](?:\[([^\]]*)\])?/g, (_, top: string, bot?: string) =>
+    makeSlot(
+      `<span class="latex-chem-arrow"><span class="latex-chem-top">${escHtml(top)}</span><span class="latex-chem-shaft">⇌</span>${
+        bot ? `<span class="latex-chem-bot">${escHtml(bot)}</span>` : ""
+      }</span>`
+    )
+  );
+  s = s.replace(/->\[([^\]]*)\](?:\[([^\]]*)\])?/g, (_, top: string, bot?: string) =>
+    makeSlot(
+      `<span class="latex-chem-arrow"><span class="latex-chem-top">${escHtml(top)}</span><span class="latex-chem-shaft">⟶</span>${
+        bot ? `<span class="latex-chem-bot">${escHtml(bot)}</span>` : ""
+      }</span>`
+    )
+  );
   s = s.replace(/<=>/g, " ⇌ ");
   s = s.replace(/<->/g, " ↔ ");
-  s = s.replace(/<=>\[([^\]]*)\](?:\[([^\]]*)\])?/g, " ⇌ ");
-  s = s.replace(/->\[([^\]]*)\](?:\[([^\]]*)\])?/g, (_, top: string, bot?: string) => {
-    return `<span class="latex-chem-arrow"><span class="latex-chem-top">${escHtml(top)}</span><span class="latex-chem-shaft">⟶</span>${
-      bot ? `<span class="latex-chem-bot">${escHtml(bot)}</span>` : ""
-    }</span>`;
-  });
   s = s.replace(/->/g, " → ");
   s = s.replace(/<-/g, " ← ");
 
-  // Tokenize preserving already-inserted arrow spans
-  const segments = s.split(/(<span class="latex-chem-arrow">[\s\S]*?<\/span>)/g);
+  // Tokenize strictly on our internal NUL sentinel so raw HTML in user input is NEVER treated as trusted
+  const segments = s.split(/(\u0000CHEMARROW\d+\u0000)/g);
   return segments
     .map((seg) => {
-      if (seg.startsWith('<span class="latex-chem-arrow">')) return seg;
+      const slotM = /^\u0000CHEMARROW(\d+)\u0000$/.exec(seg);
+      if (slotM) {
+        return arrowHtmlSlots[Number(slotM[1])] ?? "";
+      }
       let out = "";
       let i = 0;
       while (i < seg.length) {
@@ -1016,15 +1042,24 @@ export function renderAlgorithmHtml(
 
     // Standard \State / \Return / plain statement
     lineNo++;
-    let stmt = raw
+    const commentSlots: string[] = [];
+    const stmtWithSlots = raw
+      .replace(/\u0000/g, "")
       .replace(/^\\State\s+/, "")
-      .replace(/\\Return\b/g, "**return**")
-      .replace(/\\Comment\{([^}]*)\}/g, '<span class="latex-alg-comment">▷ $1</span>');
-    const hasCommentSplit = stmt.split(/(<span class="latex-alg-comment">[\s\S]*?<\/span>)/g);
-    const renderedStmt = hasCommentSplit
+      .replace(/\\Return\b/g, "\u0001RETURN\u0001")
+      .replace(/\\Comment\{([^}]*)\}/g, (_, commentText: string) => {
+        const idx = commentSlots.length;
+        commentSlots.push(
+          `<span class="latex-alg-comment">▷ ${renderInline(commentText)}</span>`
+        );
+        return `\u0000ALGCOMMENT${idx}\u0000`;
+      });
+    const parts = stmtWithSlots.split(/(\u0000ALGCOMMENT\d+\u0000)/g);
+    const renderedStmt = parts
       .map((part) => {
-        if (part.startsWith('<span class="latex-alg-comment">')) return part;
-        return renderInline(part).replace(/\*\*return\*\*/g, "<strong>return</strong>");
+        const slotM = /^\u0000ALGCOMMENT(\d+)\u0000$/.exec(part);
+        if (slotM) return commentSlots[Number(slotM[1])] ?? "";
+        return renderInline(part).replace(/\u0001RETURN\u0001/g, "<strong>return</strong>");
       })
       .join(" ");
 
@@ -1270,13 +1305,17 @@ export function renderTikzPictureSvg(
   }
   const spanX = Math.max(1, maxX - minX);
   const spanY = Math.max(1, maxY - minY);
-  const scale = Math.min(64, Math.max(26, 360 / Math.max(spanX, spanY)));
   const pad = 34;
-  const svgW = Math.round(spanX * scale + pad * 2);
-  const svgH = Math.round(spanY * scale + pad * 2);
+  const maxSpan = Math.max(spanX, spanY);
+  // Fit cleanly within a max 960px canvas while still keeping small unit diagrams crisp
+  const scale = Math.min(64, Math.max(0.01, Math.min(360 / maxSpan, (960 - pad * 2) / maxSpan)));
+  const svgW = Math.min(1000, Math.max(80, Math.round(spanX * scale + pad * 2)));
+  const svgH = Math.min(1000, Math.max(80, Math.round(spanY * scale + pad * 2)));
 
   const tx = (x: number) => Math.round((x - minX) * scale + pad);
   const ty = (y: number) => Math.round((maxY - y) * scale + pad);
+  const safeSvgColor = (c: string, fallback: string) =>
+    c === "none" || SAFE_HEX_COLOR_RX.test(c) ? c : fallback;
 
   const markerId = `tikz-arr-${Math.abs(body.length * 31 + shapes.length)}`;
   const svgEls: string[] = [
@@ -1284,6 +1323,8 @@ export function renderTikzPictureSvg(
   ];
 
   for (const s of shapes) {
+    const strokeCol = safeSvgColor(s.stroke, "#0F172A");
+    const fillCol = safeSvgColor(s.fill, "none");
     const dashAttr = s.dashed
       ? ' stroke-dasharray="6,4"'
       : s.dotted
@@ -1295,20 +1336,22 @@ export function renderTikzPictureSvg(
       const x1 = Math.floor(Math.max(p1[0], p2[0]));
       const y0 = Math.ceil(Math.min(p1[1], p2[1]));
       const y1 = Math.floor(Math.max(p1[1], p2[1]));
-      for (let gx = x0; gx <= x1; gx++) {
+      const stepX = Math.max(1, Math.ceil((x1 - x0 + 1) / 80));
+      const stepY = Math.max(1, Math.ceil((y1 - y0 + 1) / 80));
+      for (let gx = x0; gx <= x1; gx += stepX) {
         svgEls.push(
-          `<line x1="${tx(gx)}" y1="${ty(y0)}" x2="${tx(gx)}" y2="${ty(y1)}" stroke="${s.stroke}" stroke-width="0.9"/>`
+          `<line x1="${tx(gx)}" y1="${ty(y0)}" x2="${tx(gx)}" y2="${ty(y1)}" stroke="${strokeCol}" stroke-width="0.9"/>`
         );
       }
-      for (let gy = y0; gy <= y1; gy++) {
+      for (let gy = y0; gy <= y1; gy += stepY) {
         svgEls.push(
-          `<line x1="${tx(x0)}" y1="${ty(gy)}" x2="${tx(x1)}" y2="${ty(gy)}" stroke="${s.stroke}" stroke-width="0.9"/>`
+          `<line x1="${tx(x0)}" y1="${ty(gy)}" x2="${tx(x1)}" y2="${ty(gy)}" stroke="${strokeCol}" stroke-width="0.9"/>`
         );
       }
     } else if (s.kind === "circle") {
       const [cx, cy] = s.pts[0];
       svgEls.push(
-        `<circle cx="${tx(cx)}" cy="${ty(cy)}" r="${Math.round((s.r || 1) * scale)}" stroke="${s.stroke}" fill="${s.fill}" stroke-width="${s.strokeWidth}"${dashAttr}/>`
+        `<circle cx="${tx(cx)}" cy="${ty(cy)}" r="${Math.max(1, Math.min(480, Math.round((s.r || 1) * scale)))}" stroke="${strokeCol}" fill="${fillCol}" stroke-width="${s.strokeWidth}"${dashAttr}/>`
       );
     } else if (s.kind === "rect") {
       const [p1, p2] = s.pts;
@@ -1317,7 +1360,7 @@ export function renderTikzPictureSvg(
       const rw = Math.abs(tx(p2[0]) - tx(p1[0]));
       const rh = Math.abs(ty(p2[1]) - ty(p1[1]));
       svgEls.push(
-        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" stroke="${s.stroke}" fill="${s.fill}" stroke-width="${s.strokeWidth}"${dashAttr}/>`
+        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" stroke="${strokeCol}" fill="${fillCol}" stroke-width="${s.strokeWidth}"${dashAttr}/>`
       );
     } else if (s.kind === "path") {
       const d = s.pts
@@ -1326,7 +1369,7 @@ export function renderTikzPictureSvg(
       const mEnd = s.arrowEnd ? ` marker-end="url(#${markerId})"` : "";
       const mStart = s.arrowStart ? ` marker-start="url(#${markerId})"` : "";
       svgEls.push(
-        `<path d="${d}" stroke="${s.stroke}" fill="${s.fill}" stroke-width="${s.strokeWidth}"${dashAttr}${mStart}${mEnd}/>`
+        `<path d="${d}" stroke="${strokeCol}" fill="${fillCol}" stroke-width="${s.strokeWidth}"${dashAttr}${mStart}${mEnd}/>`
       );
       if (s.label) {
         const last = s.pts[s.pts.length - 1];
@@ -1340,12 +1383,12 @@ export function renderTikzPictureSvg(
       const py = ty(ny);
       if (s.shape === "circle") {
         svgEls.push(
-          `<circle cx="${px}" cy="${py}" r="18" stroke="${s.stroke}" fill="${s.fill}" stroke-width="${s.strokeWidth}"/>`
+          `<circle cx="${px}" cy="${py}" r="18" stroke="${strokeCol}" fill="${fillCol}" stroke-width="${s.strokeWidth}"/>`
         );
       } else if (s.shape === "rect") {
         const w = Math.max(36, (s.label?.length || 1) * 9 + 18);
         svgEls.push(
-          `<rect x="${px - w / 2}" y="${py - 14}" width="${w}" height="28" rx="5" stroke="${s.stroke}" fill="${s.fill}" stroke-width="${s.strokeWidth}"/>`
+          `<rect x="${px - w / 2}" y="${py - 14}" width="${w}" height="28" rx="5" stroke="${strokeCol}" fill="${fillCol}" stroke-width="${s.strokeWidth}"/>`
         );
       }
       if (s.label) {
@@ -1588,7 +1631,7 @@ export function extractPackagePageLayout(
   if (babelPkg && babelPkg.options.length > 0) {
     for (let i = babelPkg.options.length - 1; i >= 0; i--) {
       const lang = babelPkg.options[i].toLowerCase();
-      if (BABEL_LOCALES[lang]) {
+      if (Object.prototype.hasOwnProperty.call(BABEL_LOCALES, lang)) {
         layout.locale = BABEL_LOCALES[lang];
         break;
       }

@@ -52,9 +52,16 @@ import {
   dataUrlToBytes,
   deleteLatexAsset,
   LATEX_INLINE_DATAURL_MAX_CHARS,
+  renderPdfFirstPagePreview,
+  sanitizeDisplayImageDataUrl,
   saveLatexAsset,
+  svgTextToSafeDataUrl,
 } from "./services/latexAssetStore";
-import { importLatexZipArchive, makeLatexAssetId } from "./utils/latexProjectFiles";
+import {
+  getFileExtension,
+  importLatexZipArchive,
+  makeLatexAssetId,
+} from "./utils/latexProjectFiles";
 import { WorkspaceErrorBoundary } from "./components/WorkspaceErrorBoundary";
 import {
   createBlankDocData,
@@ -236,7 +243,10 @@ export function App() {
   }, [files]);
 
   useEffect(() => {
-    const flushNow = () => saveWorkspaceFiles(latestFilesRef.current);
+    const flushNow = () => {
+      window.dispatchEvent(new Event("moon-flush-editors"));
+      saveWorkspaceFiles(latestFilesRef.current);
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         flushNow();
@@ -316,8 +326,12 @@ export function App() {
 
   const updateFileById = useCallback(
     (id: string, patch: Partial<WorkspaceFile>) => {
+      const now = Date.now();
+      latestFilesRef.current = latestFilesRef.current.map((f) =>
+        f.id === id ? { ...f, ...patch, updatedAt: now } : f
+      );
       setFiles((prev) =>
-        prev.map((f) => (f.id === id ? { ...f, ...patch, updatedAt: Date.now() } : f))
+        prev.map((f) => (f.id === id ? { ...f, ...patch, updatedAt: now } : f))
       );
     },
     []
@@ -708,7 +722,7 @@ export function App() {
           };
         }
 
-        const text = await file.text();
+        const text = (await file.text()).replace(/\r\n?/g, "\n");
         const cleanName = file.name.toLowerCase().endsWith(".tex")
           ? file.name
           : `${file.name.replace(/\.[^.]+$/, "")}.tex`;
@@ -895,10 +909,37 @@ export function App() {
         if (Array.isArray(lx.files) && lx.files.length > 0) {
           lx.files = await Promise.all(
             lx.files.map(async (af) => {
-              if (!af.blobKey) return { ...af, id: makeLatexAssetId("lxf") };
+              const nextId = makeLatexAssetId("lxf");
+              if (!af.blobKey) return { ...af, id: nextId };
               const nextBlobKey = makeLatexAssetId("lxblob");
-              await cloneLatexAsset(af.blobKey, nextBlobKey);
-              return { ...af, id: makeLatexAssetId("lxf"), blobKey: nextBlobKey };
+              const clonedOk = await cloneLatexAsset(af.blobKey, nextBlobKey);
+              if (clonedOk) {
+                return { ...af, id: nextId, blobKey: nextBlobKey };
+              }
+              if (af.dataUrl && af.kind !== "pdf") {
+                const decoded = dataUrlToBytes(af.dataUrl);
+                if (decoded && decoded.bytes.byteLength > 0) {
+                  const safePreview =
+                    af.kind === "image"
+                      ? sanitizeDisplayImageDataUrl(af.dataUrl) ?? undefined
+                      : undefined;
+                  const savedFallback = await saveLatexAsset(
+                    nextBlobKey,
+                    decoded.bytes,
+                    af.mimeType || decoded.mimeType,
+                    {
+                      previewDataUrl: safePreview,
+                      width: af.width,
+                      height: af.height,
+                      pageCount: af.pageCount,
+                    }
+                  );
+                  if (savedFallback) {
+                    return { ...af, id: nextId, blobKey: nextBlobKey };
+                  }
+                }
+              }
+              return { ...af, id: nextId, blobKey: undefined };
             })
           );
         }
@@ -957,6 +998,40 @@ export function App() {
           return true;
         });
 
+        const usedPdfKeys = new Set<string>();
+        const usedLatexKeys = new Set<string>();
+        for (const existing of latestFilesRef.current) {
+          if (existing.kind === "pdf" && existing.data && typeof existing.data === "object") {
+            const pd = existing.data as MoonPdfData;
+            usedPdfKeys.add(pd.blobKey || existing.id);
+            usedPdfKeys.add(existing.id);
+          } else if (existing.kind === "latex" && existing.data && typeof existing.data === "object") {
+            const ld = existing.data as MoonLatexData;
+            for (const af of ld.files ?? []) {
+              if (af.blobKey) usedLatexKeys.add(af.blobKey);
+            }
+          }
+        }
+
+        const allocatePdfKey = (preferred?: string): string => {
+          let key = preferred && !usedPdfKeys.has(preferred) ? preferred : uid("pdfblob");
+          while (usedPdfKeys.has(key)) {
+            key = uid("pdfblob");
+          }
+          usedPdfKeys.add(key);
+          return key;
+        };
+
+        const allocateLatexKey = (preferred?: string): string => {
+          let key =
+            preferred && !usedLatexKeys.has(preferred) ? preferred : makeLatexAssetId("lxblob");
+          while (usedLatexKeys.has(key)) {
+            key = makeLatexAssetId("lxblob");
+          }
+          usedLatexKeys.add(key);
+          return key;
+        };
+
         const prepared = await Promise.all(
           candidates.map(async (f) => {
             if (f.kind === "pdf" && f.data && typeof f.data === "object") {
@@ -965,18 +1040,26 @@ export function App() {
                 try {
                   const bytes = base64ToUint8(pdfData.pdfBase64);
                   if (bytes.byteLength > 0) {
-                    const key = pdfData.blobKey || f.id;
+                    const key = allocatePdfKey(pdfData.blobKey || f.id);
                     const saved = await savePdfBinary(key, bytes);
-                    if (saved && bytes.byteLength >= 400_000) {
-                      return {
-                        ...f,
-                        data: { ...pdfData, blobKey: key, byteLength: bytes.byteLength, pdfBase64: "" },
-                      };
-                    }
+                    return {
+                      ...f,
+                      data: {
+                        ...pdfData,
+                        blobKey: key,
+                        byteLength: bytes.byteLength,
+                        ...(saved && bytes.byteLength >= 400_000 ? { pdfBase64: "" } : {}),
+                      },
+                    };
                   }
                 } catch {
                   // ignore invalid base64
                 }
+              } else if (pdfData.blobKey && usedPdfKeys.has(pdfData.blobKey)) {
+                return {
+                  ...f,
+                  data: { ...pdfData, blobKey: allocatePdfKey() },
+                };
               }
             }
             if (f.kind === "latex" && f.data && typeof f.data === "object") {
@@ -984,27 +1067,92 @@ export function App() {
               if (Array.isArray(latexData.files) && latexData.files.length > 0) {
                 const nextAttached = await Promise.all(
                   latexData.files.map(async (af) => {
+                    // Text-editable subfiles (.tex, .bib, .sty, .csv, .svg, etc.)
+                    if (typeof af.textContent === "string") {
+                      const cleanText = af.textContent.replace(/\r\n?/g, "\n");
+                      const isSvg = getFileExtension(af.path) === "svg";
+                      const safeSvgUrl = isSvg ? svgTextToSafeDataUrl(cleanText) : undefined;
+                      return {
+                        ...af,
+                        textContent: cleanText,
+                        blobKey: undefined,
+                        dataUrl:
+                          safeSvgUrl && safeSvgUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS
+                            ? safeSvgUrl
+                            : undefined,
+                      };
+                    }
+
+                    // Binary attached files
                     if (af.dataUrl) {
                       const decoded = dataUrlToBytes(af.dataUrl);
-                      if (decoded && decoded.bytes.byteLength > 0) {
-                        const key = af.blobKey || makeLatexAssetId("lxblob");
-                        const isDisplayImg = af.dataUrl.startsWith("data:image/");
-                        const saved = await saveLatexAsset(
-                          key,
-                          decoded.bytes,
-                          af.mimeType || decoded.mimeType,
-                          {
-                            ...(isDisplayImg ? { previewDataUrl: af.dataUrl } : {}),
-                            width: af.width,
-                            height: af.height,
-                            pageCount: af.pageCount,
-                          }
-                        );
-                        if (saved && af.dataUrl.length >= LATEX_INLINE_DATAURL_MAX_CHARS) {
-                          return { ...af, blobKey: key, dataUrl: "" };
-                        }
-                        return { ...af, blobKey: key };
+                      if (!decoded || decoded.bytes.byteLength === 0) {
+                        return {
+                          ...af,
+                          blobKey: af.blobKey && usedLatexKeys.has(af.blobKey) ? undefined : af.blobKey,
+                          dataUrl: "",
+                        };
                       }
+
+                      const key = allocateLatexKey(af.blobKey);
+
+                      if (af.kind === "pdf") {
+                        const preview = await renderPdfFirstPagePreview(decoded.bytes);
+                        await saveLatexAsset(key, decoded.bytes, "application/pdf", {
+                          previewDataUrl: preview?.dataUrl,
+                          width: preview?.width ?? af.width,
+                          height: preview?.height ?? af.height,
+                          pageCount: preview?.pageCount ?? af.pageCount,
+                        });
+                        return {
+                          ...af,
+                          mimeType: "application/pdf",
+                          blobKey: key,
+                          width: preview?.width ?? af.width,
+                          height: preview?.height ?? af.height,
+                          pageCount: preview?.pageCount ?? af.pageCount,
+                          dataUrl:
+                            preview && preview.dataUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS
+                              ? preview.dataUrl
+                              : "",
+                        };
+                      }
+
+                      if (af.kind === "image") {
+                        const safeImgUrl = sanitizeDisplayImageDataUrl(af.dataUrl);
+                        let bytesToStore = decoded.bytes;
+                        let mimeToStore = af.mimeType || decoded.mimeType;
+                        if (safeImgUrl && /^data:image\/svg\+xml;/i.test(safeImgUrl)) {
+                          const safeDecoded = dataUrlToBytes(safeImgUrl);
+                          if (safeDecoded) {
+                            bytesToStore = safeDecoded.bytes;
+                            mimeToStore = "image/svg+xml";
+                          }
+                        }
+                        const saved = await saveLatexAsset(key, bytesToStore, mimeToStore, {
+                          previewDataUrl: safeImgUrl ?? undefined,
+                          width: af.width,
+                          height: af.height,
+                        });
+                        return {
+                          ...af,
+                          blobKey: key,
+                          dataUrl:
+                            safeImgUrl &&
+                            (!saved || safeImgUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS)
+                              ? safeImgUrl
+                              : "",
+                        };
+                      }
+
+                      // Other non-image binary files: persist in IDB and never leave raw data URLs inline
+                      await saveLatexAsset(key, decoded.bytes, af.mimeType || decoded.mimeType);
+                      return { ...af, blobKey: key, dataUrl: "" };
+                    }
+
+                    // Binary metadata entry with no inline dataUrl
+                    if (af.blobKey && usedLatexKeys.has(af.blobKey)) {
+                      return { ...af, blobKey: undefined };
                     }
                     return af;
                   })

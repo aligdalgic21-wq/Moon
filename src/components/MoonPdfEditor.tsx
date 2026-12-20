@@ -1566,9 +1566,13 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
         flushNow();
       }
     };
+    window.addEventListener("moon-flush-editors", flushNow);
+    window.addEventListener("beforeunload", flushNow);
     window.addEventListener("pagehide", flushNow);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      window.removeEventListener("moon-flush-editors", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
       window.removeEventListener("pagehide", flushNow);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       flushNow();
@@ -2855,6 +2859,39 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
     }
   };
 
+  const handleOverlayPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (suppressedPointerIdRef.current === e.pointerId) {
+      suppressedPointerIdRef.current = null;
+      return;
+    }
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+      return;
+    }
+    clearGestureTimers();
+    if (activePointerIdRef.current !== null) {
+      try {
+        overlayRef.current?.releasePointerCapture(activePointerIdRef.current);
+      } catch {
+        // ignore
+      }
+      activePointerIdRef.current = null;
+    }
+    activePointerTypeRef.current = null;
+    erasingActiveRef.current = false;
+    eraseSnapshotPushedRef.current = false;
+    pendingEraseIdsRef.current = new Set();
+    movingAnnRef.current = null;
+    dragBoxRef.current = null;
+    setDragBox(null);
+    shapeDragStartRef.current = null;
+    snappedBaseRef.current = null;
+    holdAnchorPxRef.current = null;
+    snappedAnchorOverlayRef.current = null;
+    activeStrokeRef.current = null;
+    snappedShapeRef.current = null;
+    paintLiveInkNow();
+  };
+
   const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (suppressedPointerIdRef.current === e.pointerId) {
       suppressedPointerIdRef.current = null;
@@ -3310,7 +3347,26 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
       return;
     }
     try {
-      const extracted = await extractPdfPages(pdfBytes, list, pages);
+      const selectedSpecs: PdfPageSpec[] =
+        pages.length > 0
+          ? list.map((origIdx) => pages[origIdx]).filter((s): s is PdfPageSpec => Boolean(s))
+          : list.map((origIdx) => ({
+              id: `extract-${origIdx}`,
+              sourcePageIndex: origIdx,
+              rotationDelta: 0,
+            }));
+      const remappedAnnotations: PdfAnnotation[] = [];
+      list.forEach((origIdx, newIdx) => {
+        for (const ann of annotations) {
+          if (ann.pageIndex === origIdx) {
+            remappedAnnotations.push({ ...ann, pageIndex: newIdx });
+          }
+        }
+      });
+      const extracted =
+        remappedAnnotations.length > 0 || watermark.trim().length > 0
+          ? await exportAnnotatedPdf(pdfBytes, remappedAnnotations, watermark, selectedSpecs)
+          : await extractPdfPages(pdfBytes, list, pages);
       triggerFileDownload(
         extracted as BlobPart,
         `${fileName.replace(/\.pdf$/i, "")}-pages-${splitRange.replace(/\s+/g, "")}.pdf`,
@@ -4324,7 +4380,7 @@ export const MoonPdfEditor: React.FC<MoonPdfEditorProps> = ({
                   onPointerDown={handleOverlayPointerDown}
                   onPointerMove={handleOverlayPointerMove}
                   onPointerUp={handleOverlayPointerUp}
-                  onPointerCancel={handleOverlayPointerUp}
+                  onPointerCancel={handleOverlayPointerCancel}
                   onContextMenu={(e) => {
                     if (tool === "draw" || tool === "shape" || tool === "eraser") e.preventDefault();
                   }}

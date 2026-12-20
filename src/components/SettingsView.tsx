@@ -209,7 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             if (Array.isArray(latexData.files) && latexData.files.length > 0) {
               const hydratedFiles = await Promise.all(
                 latexData.files.map(async (af) => {
-                  if (!af.dataUrl && af.blobKey && af.textContent === undefined) {
+                  if (af.blobKey && af.textContent === undefined) {
                     const rec = await loadLatexAssetBytes(af.blobKey);
                     if (rec && rec.bytes.byteLength > 0) {
                       return {

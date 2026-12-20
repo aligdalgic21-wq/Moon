@@ -24,6 +24,7 @@ import {
   bytesToDataUrl,
   dataUrlToBytes,
   loadLatexAssetBytes,
+  loadLatexAssetRecord,
   svgTextToSafeDataUrl,
 } from "../services/latexAssetStore";
 import {
@@ -847,27 +848,33 @@ export async function exportMoonSlideToPdf(
 
       if (el.type === "image" && el.imageUrl && el.imageUrl.startsWith("data:image/")) {
         try {
-          const commaIdx = el.imageUrl.indexOf(",");
-          if (commaIdx !== -1) {
-            const b64 = el.imageUrl.slice(commaIdx + 1);
-            const binStr = atob(b64);
-            const imgBytes = new Uint8Array(binStr.length);
-            for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
-            const embedded = el.imageUrl.includes("image/png")
-              ? await pdfDoc.embedPng(imgBytes)
-              : await pdfDoc.embedJpg(imgBytes);
-            page.drawImage(embedded, { x, y: yTop - h, width: w, height: h, opacity });
-            if (el.stroke && (el.strokeWidth ?? 1.5) > 0) {
-              page.drawRectangle({
-                x,
-                y: yTop - h,
-                width: w,
-                height: h,
-                borderColor: hexToRgb(el.stroke),
-                borderWidth: el.strokeWidth ?? 1.5,
-                opacity: 0,
-                borderOpacity: opacity,
-              });
+          const decoded = dataUrlToBytes(el.imageUrl);
+          if (decoded && decoded.bytes.byteLength > 0) {
+            let embedded = null;
+            if (isPngBytes(decoded.bytes)) {
+              embedded = await pdfDoc.embedPng(decoded.bytes);
+            } else if (isJpegBytes(decoded.bytes)) {
+              embedded = await pdfDoc.embedJpg(decoded.bytes);
+            } else {
+              const pngBytes = await rasterizeDataUrlToPngBytes(el.imageUrl);
+              if (pngBytes && isPngBytes(pngBytes)) {
+                embedded = await pdfDoc.embedPng(pngBytes);
+              }
+            }
+            if (embedded) {
+              page.drawImage(embedded, { x, y: yTop - h, width: w, height: h, opacity });
+              if (el.stroke && (el.strokeWidth ?? 1.5) > 0) {
+                page.drawRectangle({
+                  x,
+                  y: yTop - h,
+                  width: w,
+                  height: h,
+                  borderColor: hexToRgb(el.stroke),
+                  borderWidth: el.strokeWidth ?? 1.5,
+                  opacity: 0,
+                  borderOpacity: opacity,
+                });
+              }
             }
           }
         } catch {
@@ -1026,8 +1033,11 @@ async function rasterizeDataUrlToPngBytes(dataUrl: string): Promise<Uint8Array |
     const img = new Image();
     img.onload = () => {
       try {
-        const w = Math.max(1, Math.min(2400, img.naturalWidth || 800));
-        const h = Math.max(1, Math.min(2400, img.naturalHeight || 600));
+        const natW = Math.max(1, img.naturalWidth || 800);
+        const natH = Math.max(1, img.naturalHeight || 600);
+        const scale = Math.min(1, 2400 / Math.max(natW, natH));
+        const w = Math.max(1, Math.round(natW * scale));
+        const h = Math.max(1, Math.round(natH * scale));
         const canvas = document.createElement("canvas");
         canvas.width = w;
         canvas.height = h;
@@ -1135,29 +1145,35 @@ export async function exportMoonLatexToPdf(
   };
 
   const stripLatexCommentsPdf = (input: string): string => {
-    let inVerb = false;
+    let verbatimEnv: string | null = null;
     return input
       .split(/\r?\n/)
       .map((line) => {
-        if (inVerb) {
-          if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) inVerb = false;
+        if (verbatimEnv) {
+          const endRx = new RegExp(`\\\\end\\{${verbatimEnv.replace("*", "\\*")}\\}`);
+          if (endRx.test(line)) verbatimEnv = null;
           return line;
         }
-        const vb = /\\begin\{(verbatim|lstlisting|minted)\}/.exec(line);
-        if (vb) {
-          if (!/\\end\{(verbatim|lstlisting|minted)\}/.test(line.slice(vb.index + vb[0].length))) {
-            inVerb = true;
-          }
-          return line;
-        }
+        let uncommented = line;
         for (let i = 0; i < line.length; i++) {
           if (line[i] === "%") {
             let bs = 0;
             for (let k = i - 1; k >= 0 && line[k] === "\\"; k--) bs++;
-            if (bs % 2 === 0) return line.slice(0, i);
+            if (bs % 2 === 0) {
+              uncommented = line.slice(0, i);
+              break;
+            }
           }
         }
-        return line;
+        const vb = /\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(uncommented);
+        if (vb) {
+          const env = vb[1];
+          const endRx = new RegExp(`\\\\end\\{${env.replace("*", "\\*")}\\}`);
+          if (!endRx.test(uncommented.slice(vb.index + vb[0].length))) {
+            verbatimEnv = env;
+          }
+        }
+        return uncommented;
       })
       .join("\n");
   };
@@ -1168,19 +1184,59 @@ export async function exportMoonLatexToPdf(
     depth = 0
   ): string => {
     if (projectFiles.length === 0 || depth > 8) return input;
-    return input.replace(/\\(input|include|subfile)\s*\{([^}]+)\}/g, (full, cmd: string, ref: string) => {
-      const target = resolveProjectFile(ref.trim(), projectFiles, {
-        defaultExts: [".tex", ".latex", ".ltx"],
-      });
-      if (!target || target.textContent === undefined) return full;
-      const key = normalizeProjectPath(target.path).toLowerCase();
-      if (stack.has(key)) return "";
-      const nextStack = new Set(stack);
-      nextStack.add(key);
-      const subClean = stripLatexCommentsPdf(target.textContent);
-      const expanded = expandPdfInputs(subClean, nextStack, depth + 1);
-      return cmd === "include" ? `\n\\clearpage\n${expanded}\n\\clearpage\n` : `\n${expanded}\n`;
-    });
+    let out = "";
+    let i = 0;
+    while (i < input.length) {
+      if (input.startsWith("\\begin{", i)) {
+        const vb = /^\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(input.slice(i));
+        if (vb) {
+          const endTag = `\\end{${vb[1]}}`;
+          const endIdx = input.indexOf(endTag, i + vb[0].length);
+          if (endIdx >= 0) {
+            out += input.slice(i, endIdx + endTag.length);
+            i = endIdx + endTag.length;
+            continue;
+          }
+        }
+      }
+      if (input[i] === "\\") {
+        let bs = 0;
+        for (let k = i - 1; k >= 0 && input[k] === "\\"; k--) bs++;
+        if (bs % 2 === 0) {
+          const m = /^\\(input|include|subfile)(?![a-zA-Z])\s*\{([^}]+)\}/.exec(input.slice(i));
+          if (m) {
+            const cmd = m[1];
+            const target = resolveProjectFile(m[2].trim(), projectFiles, {
+              defaultExts: [".tex", ".latex", ".ltx"],
+            });
+            if (target && target.textContent !== undefined) {
+              const key = normalizeProjectPath(target.path).toLowerCase();
+              if (!stack.has(key)) {
+                const nextStack = new Set(stack);
+                nextStack.add(key);
+                let subClean = stripLatexCommentsPdf(target.textContent);
+                if (cmd === "subfile") {
+                  const bIdx = subClean.indexOf("\\begin{document}");
+                  const eIdx = subClean.lastIndexOf("\\end{document}");
+                  if (bIdx >= 0) {
+                    subClean = subClean.slice(
+                      bIdx + "\\begin{document}".length,
+                      eIdx > bIdx ? eIdx : undefined
+                    );
+                  }
+                }
+                const expanded = expandPdfInputs(subClean, nextStack, depth + 1);
+                out += cmd === "include" ? `\n\\clearpage\n${expanded}\n\\clearpage\n` : `\n${expanded}\n`;
+              }
+              i += m[0].length;
+              continue;
+            }
+          }
+        }
+      }
+      out += input[i++];
+    }
+    return out;
   };
 
   const cleanSrc = expandPdfInputs(stripLatexCommentsPdf(src));
@@ -1388,9 +1444,16 @@ export async function exportMoonLatexToPdf(
     y -= 18;
   }
 
-  const bodyMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(cleanSrc);
-  const preamble = bodyMatch ? cleanSrc.slice(0, bodyMatch.index) : "";
-  const body = bodyMatch ? bodyMatch[1] : cleanSrc;
+  const beginDocIdx = cleanSrc.indexOf("\\begin{document}");
+  const endDocIdx = cleanSrc.lastIndexOf("\\end{document}");
+  const preamble = beginDocIdx >= 0 ? cleanSrc.slice(0, beginDocIdx) : "";
+  const body =
+    beginDocIdx >= 0
+      ? cleanSrc.slice(
+          beginDocIdx + "\\begin{document}".length,
+          endDocIdx > beginDocIdx ? endDocIdx : undefined
+        )
+      : cleanSrc;
   const lines = body.split(/\r?\n/);
 
   let secNum = 0;
@@ -1454,15 +1517,47 @@ export async function exportMoonLatexToPdf(
     try {
       // Embed vector PDF page directly if the attached file is a PDF
       if (file.kind === "pdf" && hasValidPdfHeader(resolved.bytes)) {
-        const pageIdx = Math.max(0, (opts.page ?? 1) - 1);
-        const [embeddedPdfPage] = await pdfDoc.embedPdf(resolved.bytes, [pageIdx]);
-        if (embeddedPdfPage) {
-          const { drawW, drawH } = computeDrawBox(embeddedPdfPage.width, embeddedPdfPage.height);
-          ensureSpace(drawH + 12);
-          const x = margin + (maxW - drawW) / 2;
-          page.drawPage(embeddedPdfPage, { x, y: y - drawH, width: drawW, height: drawH });
-          y -= drawH + 10;
-          return;
+        try {
+          const srcPdfDoc = await PDFDocument.load(resolved.bytes, {
+            ignoreEncryption: true,
+            updateMetadata: false,
+          });
+          const srcPageCount = srcPdfDoc.getPageCount();
+          if (srcPageCount > 0) {
+            const pageIdx = Math.max(0, Math.min(srcPageCount - 1, (opts.page ?? 1) - 1));
+            const [embeddedPdfPage] = await pdfDoc.embedPdf(srcPdfDoc, [pageIdx]);
+            if (embeddedPdfPage) {
+              const { drawW, drawH } = computeDrawBox(
+                embeddedPdfPage.width,
+                embeddedPdfPage.height
+              );
+              ensureSpace(drawH + 12);
+              const x = margin + (maxW - drawW) / 2;
+              page.drawPage(embeddedPdfPage, { x, y: y - drawH, width: drawW, height: drawH });
+              y -= drawH + 10;
+              return;
+            }
+          }
+        } catch {
+          // Fall back to rendered PNG preview if PDF vector embedding fails (e.g. encrypted PDF)
+          const previewUrl =
+            (file.blobKey ? (await loadLatexAssetRecord(file.blobKey))?.previewDataUrl : undefined) ||
+            (file.dataUrl && file.dataUrl.startsWith("data:image/") ? file.dataUrl : undefined);
+          if (previewUrl) {
+            const decodedPreview = dataUrlToBytes(previewUrl);
+            if (decodedPreview && isPngBytes(decodedPreview.bytes)) {
+              const embeddedPreview = await pdfDoc.embedPng(decodedPreview.bytes);
+              const { drawW, drawH } = computeDrawBox(
+                embeddedPreview.width,
+                embeddedPreview.height
+              );
+              ensureSpace(drawH + 12);
+              const x = margin + (maxW - drawW) / 2;
+              page.drawImage(embeddedPreview, { x, y: y - drawH, width: drawW, height: drawH });
+              y -= drawH + 10;
+              return;
+            }
+          }
         }
       }
 
@@ -1600,8 +1695,43 @@ export async function exportMoonLatexToPdf(
     }
   };
 
+  let activeVerbatimEnv: string | null = null;
   for (const raw of lines) {
     const trimmed = raw.trim();
+    if (activeVerbatimEnv) {
+      const endVerbRx = new RegExp(`^\\\\end\\{${activeVerbatimEnv.replace("*", "\\*")}\\}`);
+      if (endVerbRx.test(trimmed)) {
+        activeVerbatimEnv = null;
+        inCodeBlock = false;
+        y -= 6;
+        continue;
+      }
+      drawWrapped(sanitizePdfText(raw) || " ", 9.2, fontMono, ink, 12);
+      continue;
+    }
+    const startVerbM = /^\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(trimmed);
+    if (startVerbM) {
+      activeVerbatimEnv = startVerbM[1];
+      inCodeBlock = true;
+      continue;
+    }
+    if (inCodeBlock) {
+      drawWrapped(sanitizePdfText(raw) || " ", 9.2, fontMono, ink, 12);
+      continue;
+    }
+    if (/^\\begin\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\[" || (trimmed === "$$" && !inMathBlock)) {
+      inMathBlock = true;
+      continue;
+    }
+    if (/^\\end\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\]" || trimmed === "$$") {
+      inMathBlock = false;
+      y -= 6;
+      continue;
+    }
+    if (inMathBlock) {
+      drawWrapped(stripInlineLatex(trimmed), 10.5, fontMono, accent, 20);
+      continue;
+    }
     if (!trimmed) {
       y -= 6;
       continue;
@@ -1629,12 +1759,15 @@ export async function exportMoonLatexToPdf(
       y -= 6;
       continue;
     }
-    const imgMatch = /\\includegraphics(?:\[([^\]]*)\])?\s*\{([^}]+)\}/.exec(lineNoCenter);
-    if (imgMatch) {
-      await drawEmbeddedProjectGraphic(imgMatch[1] || "", imgMatch[2]);
-      const restAfterImg = stripInlineLatex(
-        extractNotes(lineNoCenter.replace(imgMatch[0], "").trim(), false)
-      );
+    const imgRx = /\\includegraphics\*?(?:\[([^\]]*)\])?\s*\{([^}]+)\}/g;
+    const imgMatches = Array.from(lineNoCenter.matchAll(imgRx));
+    if (imgMatches.length > 0) {
+      let strippedLine = lineNoCenter;
+      for (const m of imgMatches) {
+        await drawEmbeddedProjectGraphic(m[1] || "", m[2]);
+        strippedLine = strippedLine.replace(m[0], " ");
+      }
+      const restAfterImg = stripInlineLatex(extractNotes(strippedLine.trim(), false));
       if (restAfterImg) drawWrapped(restAfterImg, 10.5, fontRegular, ink);
       continue;
     }
@@ -1710,32 +1843,6 @@ export async function exportMoonLatexToPdf(
         drawCenteredWrapped(`${prefix}${capTxt}`, 9.5, fontItalic, muted, 1.35);
         y -= 4;
       }
-      continue;
-    }
-    if (/^\\begin\{(verbatim|lstlisting)\}/.test(trimmed)) {
-      inCodeBlock = true;
-      continue;
-    }
-    if (/^\\end\{(verbatim|lstlisting)\}/.test(trimmed)) {
-      inCodeBlock = false;
-      y -= 6;
-      continue;
-    }
-    if (inCodeBlock) {
-      drawWrapped(sanitizePdfText(raw), 9.2, fontMono, ink, 12);
-      continue;
-    }
-    if (/^\\begin\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\[" || (trimmed === "$$" && !inMathBlock)) {
-      inMathBlock = true;
-      continue;
-    }
-    if (/^\\end\{(equation|align|gather)\*?\}/.test(trimmed) || trimmed === "\\]" || trimmed === "$$") {
-      inMathBlock = false;
-      y -= 6;
-      continue;
-    }
-    if (inMathBlock) {
-      drawWrapped(stripInlineLatex(trimmed), 10.5, fontMono, accent, 20);
       continue;
     }
 

@@ -62,6 +62,15 @@ export default {
         }),
       );
 
+      const healthHeaders = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: healthHeaders });
+      }
+
       return Response.json(
         {
           service: "Moon Workspace",
@@ -71,6 +80,19 @@ export default {
           timestamp,
         },
         {
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return Response.json(
+        { ok: false, error: "not_found", message: "API route not found." },
+        {
+          status: 404,
           headers: {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",

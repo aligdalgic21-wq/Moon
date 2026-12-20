@@ -163,11 +163,76 @@ export function dataUrlToBytes(
 }
 
 export function sanitizeSvgText(svgText: string): string {
-  return (svgText || "")
-    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "");
+  const raw = svgText || "";
+  if (typeof DOMParser !== "undefined") {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(raw, "image/svg+xml");
+      if (!doc.querySelector("parsererror") && doc.documentElement) {
+        const forbiddenTags = new Set([
+          "script",
+          "foreignobject",
+          "iframe",
+          "object",
+          "embed",
+          "applet",
+          "animate",
+          "animatemotion",
+          "animatetransform",
+          "set",
+          "handler",
+        ]);
+        const allNodes = Array.from(doc.querySelectorAll("*"));
+        for (const el of allNodes) {
+          const local = (el.localName || el.tagName).toLowerCase();
+          if (forbiddenTags.has(local)) {
+            el.remove();
+            continue;
+          }
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.trim();
+            if (name.startsWith("on")) {
+              el.removeAttribute(attr.name);
+              continue;
+            }
+            if (
+              name === "href" ||
+              name === "xlink:href" ||
+              name === "src" ||
+              name === "action"
+            ) {
+              const lowerVal = val.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+              if (
+                lowerVal.startsWith("javascript:") ||
+                lowerVal.startsWith("vbscript:") ||
+                lowerVal.startsWith("data:text/html") ||
+                lowerVal.startsWith("data:application/xhtml") ||
+                lowerVal.startsWith("http://") ||
+                lowerVal.startsWith("https://") ||
+                lowerVal.startsWith("//")
+              ) {
+                el.removeAttribute(attr.name);
+              }
+            } else if (/url\s*\(\s*['"]?\s*(?:javascript:|data:text\/html|https?:|\/\/)/i.test(val)) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        }
+        if (typeof XMLSerializer !== "undefined") {
+          return new XMLSerializer().serializeToString(doc.documentElement);
+        }
+      }
+    } catch {
+      // Fall through to hardened regex sanitizer
+    }
+  }
+
+  return raw
+    .replace(/<(?:[a-z0-9_-]+:)?(script|foreignObject|iframe|object|embed|animate|animateMotion|animateTransform|set|handler)\b[\s\S]*?<\/(?:[a-z0-9_-]+:)?\1\s*>/gi, "")
+    .replace(/<(?:[a-z0-9_-]+:)?(script|foreignObject|iframe|object|embed|animate|animateMotion|animateTransform|set|handler)\b[^>]*\/?>/gi, "")
+    .replace(/[\s/]on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, " ")
+    .replace(/(?:xlink:)?href\s*=\s*(?:"[^"]*(?:javascript|vbscript|&#|data:text\/html|data:application\/xhtml|https?:|\/\/)[^"]*"|'[^']*(?:javascript|vbscript|&#|data:text\/html|data:application\/xhtml|https?:|\/\/)[^']*')/gi, "");
 }
 
 export function svgTextToSafeDataUrl(svgText: string): string {
@@ -181,6 +246,21 @@ export function isSafeDisplayImageDataUrl(url: string | undefined | null): boole
   return /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=\s]+$/i.test(
     url.trim()
   );
+}
+
+/**
+ * Validate and sanitize a display image data URL (re-sanitizing any SVG payload).
+ * Returns null for non-image or unsafe URIs (e.g. javascript:, https:, data:text/html).
+ */
+export function sanitizeDisplayImageDataUrl(url: string | undefined | null): string | null {
+  if (!isSafeDisplayImageDataUrl(url)) return null;
+  const trimmed = url!.trim();
+  if (/^data:image\/svg\+xml;/i.test(trimmed)) {
+    const parsed = dataUrlToBytes(trimmed);
+    if (!parsed) return null;
+    return svgTextToSafeDataUrl(new TextDecoder().decode(parsed.bytes));
+  }
+  return trimmed;
 }
 
 export function measureImageDataUrl(
@@ -272,10 +352,15 @@ export async function saveLatexAsset(
   };
   recordMemoryCache.set(key, record);
 
-  const displayUrl =
+  const rawDisplayUrl =
     meta?.previewDataUrl ||
-    (safeMime.startsWith("image/") ? bytesToDataUrl(copy, safeMime) : undefined);
-  if (displayUrl && isSafeDisplayImageDataUrl(displayUrl)) {
+    (safeMime.toLowerCase() === "image/svg+xml"
+      ? svgTextToSafeDataUrl(new TextDecoder().decode(copy))
+      : safeMime.toLowerCase().startsWith("image/")
+      ? bytesToDataUrl(copy, safeMime)
+      : undefined);
+  const displayUrl = sanitizeDisplayImageDataUrl(rawDisplayUrl);
+  if (displayUrl) {
     urlMemoryCache.set(key, displayUrl);
   }
 
@@ -350,10 +435,15 @@ export async function loadLatexAssetRecord(
     pageCount: raw.pageCount,
   };
   recordMemoryCache.set(key, record);
-  const displayUrl =
+  const rawDisplayUrl =
     raw.previewDataUrl ||
-    (mimeType.startsWith("image/") ? bytesToDataUrl(bytes, mimeType) : undefined);
-  if (displayUrl && isSafeDisplayImageDataUrl(displayUrl)) {
+    (mimeType.toLowerCase() === "image/svg+xml"
+      ? svgTextToSafeDataUrl(new TextDecoder().decode(bytes))
+      : mimeType.toLowerCase().startsWith("image/")
+      ? bytesToDataUrl(bytes, mimeType)
+      : undefined);
+  const displayUrl = sanitizeDisplayImageDataUrl(rawDisplayUrl);
+  if (displayUrl) {
     urlMemoryCache.set(key, displayUrl);
   }
   return { ...record, bytes: new Uint8Array(bytes) };
@@ -378,9 +468,10 @@ export async function loadLatexAssetDisplayUrl(
   ) {
     return svgTextToSafeDataUrl(file.textContent);
   }
-  if (file.dataUrl && isSafeDisplayImageDataUrl(file.dataUrl)) {
-    if (file.blobKey) urlMemoryCache.set(file.blobKey, file.dataUrl);
-    return file.dataUrl;
+  const safeInline = sanitizeDisplayImageDataUrl(file.dataUrl);
+  if (safeInline) {
+    if (file.blobKey) urlMemoryCache.set(file.blobKey, safeInline);
+    return safeInline;
   }
   if (file.blobKey) {
     const cached = urlMemoryCache.get(file.blobKey);

@@ -193,15 +193,20 @@ export function saveWorkspaceFiles(files: WorkspaceFile[]): void {
       }
       if (f.kind === "latex" && f.data && typeof f.data === "object") {
         const latexData = f.data as {
-          files?: Array<{ dataUrl?: string; blobKey?: string }>;
+          files?: Array<{ dataUrl?: string; blobKey?: string; textContent?: string }>;
         };
-        if (Array.isArray(latexData.files) && latexData.files.some((af) => af.dataUrl && af.blobKey)) {
+        if (
+          Array.isArray(latexData.files) &&
+          latexData.files.some((af) => af.dataUrl && (af.blobKey || typeof af.textContent === "string"))
+        ) {
           return {
             ...f,
             data: {
               ...latexData,
               files: latexData.files.map((af) =>
-                af.dataUrl && af.blobKey ? { ...af, dataUrl: "" } : af
+                af.dataUrl && (af.blobKey || typeof af.textContent === "string")
+                  ? { ...af, dataUrl: "" }
+                  : af
               ),
             },
           };

@@ -279,6 +279,19 @@ async function cancelBody(res: Response): Promise<void> {
   }
 }
 
+const SAFE_CTAN_PATH_RX = /^\/[a-zA-Z0-9/_.,+-]+$/;
+
+function sanitizeCtanSubpath(raw: string | undefined): string {
+  if (!raw) return "";
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  const normalized = cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  if (normalized.includes("..") || !SAFE_CTAN_PATH_RX.test(normalized)) {
+    return "";
+  }
+  return normalized;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
@@ -286,38 +299,59 @@ async function fetchWithTimeout(
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let currentUrl = url;
   try {
     const headers = new Headers(init.headers);
     if (!headers.has("User-Agent")) {
       headers.set("User-Agent", USER_AGENT);
     }
-    return await fetch(url, {
-      ...init,
-      headers,
-      redirect: "follow",
-      signal: controller.signal,
-    });
+    // Manually follow up to 4 HTTPS-only redirects to block plaintext HTTP downgrade or non-HTTPS schemes
+    for (let hop = 0; hop <= 4; hop++) {
+      const parsed = new URL(currentUrl);
+      if (parsed.protocol !== "https:") {
+        throw new Error(`Refusing non-HTTPS upstream URL: ${parsed.protocol}`);
+      }
+      const res = await fetch(currentUrl, {
+        ...init,
+        headers,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        await cancelBody(res);
+        if (!loc || hop === 4) {
+          throw new Error("Upstream redirect limit reached");
+        }
+        const nextUrl = new URL(loc, currentUrl);
+        if (nextUrl.protocol !== "https:") {
+          throw new Error("Refusing insecure HTTP redirect from mirror");
+        }
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+      return res;
+    }
+    throw new Error("Upstream redirect loop");
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
- * Bounded stream reader so we never exceed Worker memory on unexpectedly huge CTAN responses.
+ * Bounded stream reader with an active read timeout so stalled CTAN mirrors
+ * can never hang Worker invocations or exceed memory limits.
  */
 async function readResponseBytesBounded(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
+  timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<Uint8Array | null> {
   const contentLen = response.headers.get("content-length");
   if (contentLen) {
     const parsedLen = Number.parseInt(contentLen, 10);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      try {
-        await response.body?.cancel();
-      } catch {
-        // ignore cancel failure
-      }
+      await cancelBody(response);
       return null;
     }
   }
@@ -327,9 +361,15 @@ async function readResponseBytesBounded(
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void reader.cancel().catch(() => {});
+  }, timeoutMs);
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (timedOut) return null;
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
@@ -346,6 +386,8 @@ async function readResponseBytesBounded(
       // ignore
     }
     return null;
+  } finally {
+    clearTimeout(timer);
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -493,11 +535,16 @@ async function readZipEntryText(
 
 /* ==================== .STY / .DTX DEFINITION PARSER ==================== */
 
-function readBalanced(src: string, openPos: number): { value: string; nextPos: number } | null {
+function readBalanced(
+  src: string,
+  openPos: number,
+  maxScan = 4096
+): { value: string; nextPos: number } | null {
   if (src[openPos] !== "{") return null;
   let depth = 1;
   let i = openPos + 1;
-  while (i < src.length && depth > 0) {
+  const limit = Math.min(src.length, openPos + maxScan);
+  while (i < limit && depth > 0) {
     if (src[i] === "\\") {
       i += 2;
       continue;
@@ -667,10 +714,11 @@ function parseStySource(rawSource: string, isDtx: boolean): ParsedStyArtifacts {
       cmdName = nm[1];
       cursor = grp.nextPos;
     } else if (clean[cursor] === "\\") {
-      const nm = /^\\([a-zA-Z@]+)/.exec(clean.slice(cursor));
-      if (!nm) continue;
-      cmdName = nm[1];
-      cursor += nm[0].length;
+      let end = cursor + 1;
+      while (end < clean.length && /[a-zA-Z@]/.test(clean[end])) end++;
+      if (end === cursor + 1) continue;
+      cmdName = clean.slice(cursor + 1, end);
+      cursor = end;
     } else {
       continue;
     }
@@ -823,8 +871,9 @@ function parseStySource(rawSource: string, isDtx: boolean): ParsedStyArtifacts {
 
     if (
       !seenEnvs.has(envName) &&
-      isSafeExpandableBody(beginGrp.value || " ") &&
-      (endGrp.value.trim() === "" || isSafeExpandableBody(endGrp.value))
+      (beginGrp.value.trim() === "" || isSafeExpandableBody(beginGrp.value)) &&
+      (endGrp.value.trim() === "" || isSafeExpandableBody(endGrp.value)) &&
+      (beginGrp.value.trim() !== "" || endGrp.value.trim() !== "")
     ) {
       seenEnvs.add(envName);
       environments.push({
@@ -936,7 +985,9 @@ async function resolveCtanMetadata(requestedName: string): Promise<CtanLookupRes
   }
 
   // 2. Curated .sty -> CTAN bundle alias map
-  const alias = STY_TO_CTAN_ALIASES[lower];
+  const alias = Object.prototype.hasOwnProperty.call(STY_TO_CTAN_ALIASES, lower)
+    ? STY_TO_CTAN_ALIASES[lower]
+    : undefined;
   if (alias && alias !== lower) {
     const aliased = await fetchCtanPkgJson(alias);
     if (aliased.kind === "ok") return aliased;
@@ -1086,12 +1137,7 @@ async function downloadPackageSource(
   meta: CtanPkgJson
 ): Promise<DownloadedStyResult | null> {
   const ctanId = meta.id || requestedName;
-  const rawCtanPath = (meta.ctan?.path || "").replace(/\/+$/, "");
-  const ctanPath = rawCtanPath
-    ? rawCtanPath.startsWith("/")
-      ? rawCtanPath
-      : `/${rawCtanPath}`
-    : "";
+  const ctanPath = sanitizeCtanSubpath(meta.ctan?.path);
 
   // Strategy 1: Direct .sty file on mirrors.ctan.org (no /tex-archive prefix)
   if (ctanPath) {
@@ -1131,8 +1177,8 @@ async function downloadPackageSource(
   }
 
   // Strategy 2: CTAN pre-built TDS ZIP archive (/install/<path>.tds.zip)
-  if (meta.install) {
-    const cleanInstall = meta.install.startsWith("/") ? meta.install : `/${meta.install}`;
+  const cleanInstall = sanitizeCtanSubpath(meta.install);
+  if (cleanInstall) {
     const fromTds = await tryExtractFromZip(
       `https://mirrors.ctan.org/install${cleanInstall}`,
       requestedName,
@@ -1231,7 +1277,8 @@ export async function handleLatexPackageRequest(
         const headers = new Headers(cached.headers);
         headers.set("X-Moon-Package-Cache", "HIT");
         if (request.method === "HEAD") {
-          void cancelBody(cached);
+          if (ctx) ctx.waitUntil(cancelBody(cached));
+          else await cancelBody(cached);
           return new Response(null, { status: cached.status, headers });
         }
         return new Response(cached.body, {
@@ -1281,7 +1328,7 @@ export async function handleLatexPackageRequest(
         if (cache && ctx) {
           ctx.waitUntil(cache.put(cacheKey, nfRes).catch(() => {}));
         } else {
-          void cancelBody(nfRes);
+          await cancelBody(nfRes);
         }
         return new Response(null, { status: nfRes.status, headers });
       }
@@ -1402,7 +1449,7 @@ export async function handleLatexSearchRequest(
   const query = (url.searchParams.get("q") || "").trim();
   if (!query || query.length > 64) {
     return Response.json(
-      { ok: true, query, hits: [] },
+      { ok: true, query: query.slice(0, 64), hits: [] },
       { status: 200, headers: jsonHeaders("public, max-age=600", "MISS") }
     );
   }

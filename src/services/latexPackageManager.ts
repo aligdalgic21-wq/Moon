@@ -217,67 +217,84 @@ const VALID_PKG_NAME_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 export function extractRequestedPackages(source: string): RequestedLatexPackage[] {
   const lines = source.split(/\r?\n/);
   const resultMap = new Map<string, RequestedLatexPackage>();
-  let inVerbatim = false;
+  let verbatimEnv: string | null = null;
+  const cleanedLines: string[] = [];
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx];
+    if (verbatimEnv) {
+      const endRx = new RegExp(`\\\\end\\{${verbatimEnv.replace("*", "\\*")}\\}`);
+      if (endRx.test(rawLine)) {
+        verbatimEnv = null;
+      }
+      cleanedLines.push("");
+      continue;
+    }
+
     let line = rawLine;
     for (let i = 0; i < rawLine.length; i++) {
-      if (rawLine[i] === "%" && (i === 0 || rawLine[i - 1] !== "\\")) {
-        line = rawLine.slice(0, i);
-        break;
-      }
-    }
-
-    const verbBegin = /\\begin\{(verbatim|lstlisting|minted|comment)\}/.exec(line);
-    if (verbBegin) {
-      // Only enter verbatim mode if the environment is not closed on the same line
-      const restOfLine = line.slice(verbBegin.index + verbBegin[0].length);
-      inVerbatim = !/\\end\{(verbatim|lstlisting|minted|comment)\}/.test(restOfLine);
-      continue;
-    }
-    if (inVerbatim) {
-      if (/\\end\{(verbatim|lstlisting|minted|comment)\}/.test(line)) {
-        inVerbatim = false;
-      }
-      continue;
-    }
-
-    const rx = /\\(?:usepackage|RequirePackage)\*?(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(line)) !== null) {
-      const rawOptions = (m[1] || "").trim();
-      const options = rawOptions
-        ? rawOptions
-            .split(",")
-            .map((o) => o.trim())
-            .filter(Boolean)
-        : [];
-      const names = m[2]
-        .split(",")
-        .map((n) => n.trim().replace(/\.sty$/i, ""))
-        .filter((n) => VALID_PKG_NAME_RX.test(n));
-
-      for (const name of names) {
-        const key = name.toLowerCase();
-        const existing = resultMap.get(key);
-        if (existing) {
-          for (const opt of options) {
-            if (!existing.options.includes(opt)) existing.options.push(opt);
-          }
-          if (rawOptions && !existing.rawOptions.includes(rawOptions)) {
-            existing.rawOptions = existing.rawOptions
-              ? `${existing.rawOptions}, ${rawOptions}`
-              : rawOptions;
-          }
-        } else {
-          resultMap.set(key, {
-            name,
-            options: [...options],
-            rawOptions,
-            line: idx + 1,
-          });
+      if (rawLine[i] === "%") {
+        let bs = 0;
+        for (let k = i - 1; k >= 0 && rawLine[k] === "\\"; k--) bs++;
+        if (bs % 2 === 0) {
+          line = rawLine.slice(0, i);
+          break;
         }
+      }
+    }
+
+    const verbBegin = /\\begin\{(verbatim\*?|lstlisting|minted|comment)\}/.exec(line);
+    if (verbBegin) {
+      const env = verbBegin[1];
+      const restOfLine = line.slice(verbBegin.index + verbBegin[0].length);
+      const endRx = new RegExp(`\\\\end\\{${env.replace("*", "\\*")}\\}`);
+      if (!endRx.test(restOfLine)) {
+        verbatimEnv = env;
+      }
+      cleanedLines.push(line.slice(0, verbBegin.index));
+      continue;
+    }
+
+    cleanedLines.push(line);
+  }
+
+  // Scan across line boundaries so multi-line \usepackage[\n  margin=1in\n]{geometry} is captured accurately
+  const joined = cleanedLines.join("\n");
+  const rx = /\\(?:usepackage|RequirePackage)\*?(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(joined)) !== null) {
+    const lineNum = joined.slice(0, m.index).split("\n").length;
+    const rawOptions = (m[1] || "").replace(/\s+/g, " ").trim();
+    const options = rawOptions
+      ? rawOptions
+          .split(",")
+          .map((o) => o.trim())
+          .filter(Boolean)
+      : [];
+    const names = m[2]
+      .split(",")
+      .map((n) => n.trim().replace(/\.sty$/i, ""))
+      .filter((n) => VALID_PKG_NAME_RX.test(n));
+
+    for (const name of names) {
+      const key = name.toLowerCase();
+      const existing = resultMap.get(key);
+      if (existing) {
+        for (const opt of options) {
+          if (!existing.options.includes(opt)) existing.options.push(opt);
+        }
+        if (rawOptions && !existing.rawOptions.includes(rawOptions)) {
+          existing.rawOptions = existing.rawOptions
+            ? `${existing.rawOptions}, ${rawOptions}`
+            : rawOptions;
+        }
+      } else {
+        resultMap.set(key, {
+          name,
+          options: [...options],
+          rawOptions,
+          line: lineNum,
+        });
       }
     }
   }
@@ -294,17 +311,22 @@ const STORE_NAME = "packages";
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 const memoryPackageCache = new Map<string, CtanPackagePayload>();
 const notFoundCache = new Map<string, number>(); // key -> timestamp
+const deletedKeysInSession = new Set<string>();
+let cacheGeneration = 0;
 const inFlightDownloads = new Map<
   string,
   Promise<{ ok: true; payload: CtanPackagePayload } | { ok: false; status: "not-found" | "offline"; error: string }>
 >();
 let hydrated = false;
+let hydrateInFlight: Promise<CtanPackagePayload[]> | null = null;
 
 function openPackageDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (dbPromise) return dbPromise;
 
-  dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+  let settled = false;
+  let openProm!: Promise<IDBDatabase | null>;
+  openProm = new Promise<IDBDatabase | null>((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -315,8 +337,18 @@ function openPackageDb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => {
         const db = req.result;
+        if (settled || dbPromise !== openProm) {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          resolve(null);
+          return;
+        }
+        settled = true;
         db.onversionchange = () => {
-          dbPromise = null;
+          if (dbPromise === openProm) dbPromise = null;
           try {
             db.close();
           } catch {
@@ -324,65 +356,93 @@ function openPackageDb(): Promise<IDBDatabase | null> {
           }
         };
         db.onclose = () => {
-          dbPromise = null;
+          if (dbPromise === openProm) dbPromise = null;
         };
         resolve(db);
       };
       req.onerror = () => {
-        dbPromise = null;
+        settled = true;
+        if (dbPromise === openProm) dbPromise = null;
         resolve(null);
       };
       req.onblocked = () => {
-        dbPromise = null;
+        settled = true;
+        if (dbPromise === openProm) dbPromise = null;
         resolve(null);
       };
     } catch {
+      settled = true;
       dbPromise = null;
       resolve(null);
     }
   });
-  return dbPromise;
+  dbPromise = openProm;
+  return openProm;
 }
 
 export async function hydratePackageCache(): Promise<CtanPackagePayload[]> {
   if (hydrated) return Array.from(memoryPackageCache.values());
-  const db = await openPackageDb();
-  hydrated = true;
-  if (!db) return Array.from(memoryPackageCache.values());
+  if (hydrateInFlight) return hydrateInFlight;
 
-  return new Promise<CtanPackagePayload[]>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const items = Array.isArray(req.result) ? (req.result as CtanPackagePayload[]) : [];
-        for (const item of items) {
-          if (item && typeof item.name === "string") {
-            memoryPackageCache.set(item.name.toLowerCase(), item);
-          }
-        }
-        resolve(Array.from(memoryPackageCache.values()));
-      };
-      req.onerror = () => resolve(Array.from(memoryPackageCache.values()));
-    } catch {
-      resolve(Array.from(memoryPackageCache.values()));
+  const genAtStart = cacheGeneration;
+  hydrateInFlight = (async () => {
+    const db = await openPackageDb();
+    if (!db) {
+      hydrateInFlight = null;
+      return Array.from(memoryPackageCache.values());
     }
-  });
+
+    return new Promise<CtanPackagePayload[]>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, "readonly");
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const items = Array.isArray(req.result) ? (req.result as CtanPackagePayload[]) : [];
+          if (cacheGeneration === genAtStart) {
+            for (const item of items) {
+              if (item && typeof item.name === "string") {
+                const k = item.name.toLowerCase();
+                // Do not overwrite freshly downloaded/mutated entries or entries deleted this session
+                if (!memoryPackageCache.has(k) && !deletedKeysInSession.has(k)) {
+                  memoryPackageCache.set(k, item);
+                }
+              }
+            }
+          }
+          hydrated = true;
+          hydrateInFlight = null;
+          resolve(Array.from(memoryPackageCache.values()));
+        };
+        req.onerror = () => {
+          hydrateInFlight = null;
+          resolve(Array.from(memoryPackageCache.values()));
+        };
+      } catch {
+        dbPromise = null;
+        hydrateInFlight = null;
+        resolve(Array.from(memoryPackageCache.values()));
+      }
+    });
+  })();
+  return hydrateInFlight;
 }
 
 async function persistPackageToDb(payload: CtanPackagePayload): Promise<void> {
-  memoryPackageCache.set(payload.name.toLowerCase(), payload);
+  const key = payload.name.toLowerCase();
+  deletedKeysInSession.delete(key);
+  memoryPackageCache.set(key, payload);
   const db = await openPackageDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(payload, payload.name.toLowerCase());
+      tx.objectStore(STORE_NAME).put(payload, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
     } catch {
+      dbPromise = null;
       resolve();
     }
   });
@@ -390,6 +450,8 @@ async function persistPackageToDb(payload: CtanPackagePayload): Promise<void> {
 
 export async function removeCachedLatexPackage(name: string): Promise<void> {
   const key = name.toLowerCase();
+  cacheGeneration++;
+  deletedKeysInSession.add(key);
   memoryPackageCache.delete(key);
   notFoundCache.delete(key);
   const db = await openPackageDb();
@@ -402,14 +464,17 @@ export async function removeCachedLatexPackage(name: string): Promise<void> {
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
     } catch {
+      dbPromise = null;
       resolve();
     }
   });
 }
 
 export async function clearAllCachedLatexPackages(): Promise<void> {
+  cacheGeneration++;
   memoryPackageCache.clear();
   notFoundCache.clear();
+  deletedKeysInSession.clear();
   const db = await openPackageDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -420,6 +485,7 @@ export async function clearAllCachedLatexPackages(): Promise<void> {
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
     } catch {
+      dbPromise = null;
       resolve();
     }
   });
@@ -486,25 +552,32 @@ export async function downloadLatexPackage(
     notFoundCache.delete(key);
   }
 
-  const existingFlight = inFlightDownloads.get(key);
+  const flightKey = options?.forceRefresh ? `${key}:refresh` : key;
+  const existingFlight = inFlightDownloads.get(flightKey);
   if (existingFlight) {
     const res = await existingFlight;
     return res.ok ? { ...res, fromCache: false } : res;
   }
 
+  const genAtStart = cacheGeneration;
   const task = (async (): Promise<
     | { ok: true; payload: CtanPackagePayload }
     | { ok: false; status: "not-found" | "offline"; error: string }
   > => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
     try {
       const qs = new URLSearchParams({ name });
       if (options?.forceRefresh) qs.set("refresh", "1");
       const res = await fetch(`/api/latex/package?${qs.toString()}`, {
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
 
       if (res.status === 404) {
-        notFoundCache.set(key, Date.now());
+        if (cacheGeneration === genAtStart) {
+          notFoundCache.set(key, Date.now());
+        }
         return {
           ok: false,
           status: "not-found",
@@ -533,7 +606,10 @@ export async function downloadLatexPackage(
         };
       }
 
-      await persistPackageToDb(data.package);
+      // Avoid resurrecting packages if the user cleared the cache while this request was in flight
+      if (cacheGeneration === genAtStart) {
+        await persistPackageToDb(data.package);
+      }
       return { ok: true, payload: data.package };
     } catch {
       return {
@@ -541,15 +617,19 @@ export async function downloadLatexPackage(
         status: "offline",
         error: "Offline — unable to reach CTAN package server.",
       };
+    } finally {
+      clearTimeout(timer);
     }
   })();
 
-  inFlightDownloads.set(key, task);
+  inFlightDownloads.set(flightKey, task);
   try {
     const res = await task;
     return res.ok ? { ...res, fromCache: false } : res;
   } finally {
-    inFlightDownloads.delete(key);
+    if (inFlightDownloads.get(flightKey) === task) {
+      inFlightDownloads.delete(flightKey);
+    }
   }
 }
 
@@ -569,6 +649,7 @@ export async function syncRequestedLatexPackages(
 
   const state: LoadedLatexPackageMap = {};
   const toDownload: RequestedLatexPackage[] = [];
+  const discoveredDeps: Array<{ name: string; requiredBy: string; line: number }> = [];
 
   for (const req of requested) {
     const key = req.name.toLowerCase();
@@ -581,6 +662,13 @@ export async function syncRequestedLatexPackages(
         line: req.line,
         payload: cached,
       };
+      // Also collect transitive dependencies for cached packages so they persist across reloads!
+      for (const dep of cached.dependencies.slice(0, 6)) {
+        const depKey = dep.toLowerCase();
+        if (depKey !== key) {
+          discoveredDeps.push({ name: dep, requiredBy: req.name, line: req.line });
+        }
+      }
     } else {
       const builtinFallback = makeBuiltinFallbackPayload(req.name);
       state[key] = {
@@ -595,10 +683,8 @@ export async function syncRequestedLatexPackages(
   }
 
   onProgress({ ...state });
-  if (toDownload.length === 0) return state;
 
   // Download missing top-level packages in parallel (batches of 4)
-  const discoveredDeps: Array<{ name: string; requiredBy: string; line: number }> = [];
   for (let i = 0; i < toDownload.length; i += 4) {
     if (signal?.aborted) return state;
     const batch = toDownload.slice(i, i + 4);

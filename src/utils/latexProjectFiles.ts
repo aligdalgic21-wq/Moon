@@ -1,6 +1,8 @@
 import type { LatexProjectFileKind, MoonLatexProjectFile } from "../types/workspace";
 import {
   bytesToDataUrl,
+  dataUrlToBytes,
+  deleteLatexAsset,
   isSafeDisplayImageDataUrl,
   LATEX_INLINE_DATAURL_MAX_CHARS,
   loadLatexAssetBytes,
@@ -70,9 +72,29 @@ const CODE_EXTS = new Set([
   "java", "rs", "go", "rb", "php", "sh", "bash", "zsh", "sql", "r", "m",
   "jl", "html", "css", "md", "txt", "log", "ini", "toml", "makefile",
 ]);
+const EXTENSIONLESS_TEXT_NAMES = new Set([
+  "makefile",
+  "readme",
+  "license",
+  "dockerfile",
+  "procfile",
+  "gitignore",
+]);
+const KNOWN_FILE_EXTS = new Set([
+  ...IMAGE_EXTS,
+  ...TEX_EXTS,
+  ...BIB_EXTS,
+  ...STYLE_EXTS,
+  ...DATA_EXTS,
+  ...CODE_EXTS,
+  "pdf",
+  "eps",
+  "ps",
+]);
 
 export function inferProjectFileKind(path: string, mimeType = ""): LatexProjectFileKind {
   const ext = getFileExtension(path);
+  const baseName = (path.split("/").pop() || path).toLowerCase();
   const lowerMime = (mimeType || "").toLowerCase();
   if (IMAGE_EXTS.has(ext) || lowerMime.startsWith("image/")) return "image";
   if (ext === "pdf" || lowerMime === "application/pdf") return "pdf";
@@ -80,7 +102,13 @@ export function inferProjectFileKind(path: string, mimeType = ""): LatexProjectF
   if (BIB_EXTS.has(ext)) return "bib";
   if (STYLE_EXTS.has(ext)) return "style";
   if (DATA_EXTS.has(ext)) return "data";
-  if (CODE_EXTS.has(ext) || lowerMime.startsWith("text/")) return "code";
+  if (
+    CODE_EXTS.has(ext) ||
+    EXTENSIONLESS_TEXT_NAMES.has(baseName) ||
+    lowerMime.startsWith("text/")
+  ) {
+    return "code";
+  }
   return "other";
 }
 
@@ -188,8 +216,10 @@ export function resolveProjectFile(
   }
 
   const prefixes = ["", ...(options?.searchDirs || []).map((d) => `${normalizeProjectPath(d)}/`)];
-  const hasExt = /\.[a-zA-Z0-9]{1,8}$/.test(cleanRef);
-  const exts = hasExt ? [""] : ["", ...(options?.defaultExts || [])];
+  const refExt = getFileExtension(cleanRef);
+  const hasKnownExt = Boolean(refExt && KNOWN_FILE_EXTS.has(refExt));
+  // Try exact ref first, then append defaultExts whenever no known extension is present (handles dotted basenames like fig1.2)
+  const exts = hasKnownExt ? [""] : ["", ...(options?.defaultExts || [])];
 
   // 1. Exact path + graphicspath prefixes + default extensions
   for (const pref of prefixes) {
@@ -239,7 +269,11 @@ export interface IncludeGraphicsOptions {
 }
 
 function parseLatexLength(rawVal: string): { css?: string; fraction?: number; pt?: number } {
-  const val = rawVal.trim();
+  let val = rawVal.trim();
+  // Strip optional enclosing braces e.g. width={0.8\textwidth}
+  if (val.startsWith("{") && val.endsWith("}")) {
+    val = val.slice(1, -1).trim();
+  }
   if (!val) return {};
 
   // Relative to \textwidth / \linewidth / \columnwidth / \paperwidth
@@ -266,15 +300,15 @@ function parseLatexLength(rawVal: string): { css?: string; fraction?: number; pt
     }
   }
 
-  // Absolute TeX / CSS length units
+  // Absolute TeX / CSS length units (clamped to sane preview/PDF bounds)
   const unitM = /^(\d*\.?\d+)\s*(cm|mm|in|pt|px|em|rem|%)$/i.exec(val);
   if (unitM) {
     const num = parseFloat(unitM[1]);
     const unit = unitM[2].toLowerCase();
     if (!Number.isFinite(num) || num <= 0) return {};
     if (unit === "%") {
-      const frac = Math.max(0.05, Math.min(1, num / 100));
-      return { css: `${num}%`, fraction: frac };
+      const pct = Math.max(5, Math.min(100, num));
+      return { css: `${pct}%`, fraction: pct / 100 };
     }
     let pt = num;
     if (unit === "cm") pt = num * 28.3465;
@@ -282,7 +316,9 @@ function parseLatexLength(rawVal: string): { css?: string; fraction?: number; pt
     else if (unit === "in") pt = num * 72;
     else if (unit === "px") pt = num * 0.75;
     else if (unit === "em" || unit === "rem") pt = num * 11;
-    return { css: `${num}${unit}`, pt };
+    const clampedPt = Math.max(8, Math.min(1400, pt));
+    const clampedPx = Math.round(clampedPt / 0.75);
+    return { css: `${clampedPx}px`, pt: clampedPt };
   }
 
   return {};
@@ -308,29 +344,35 @@ export function parseIncludeGraphicsOptions(rawOpt: string): IncludeGraphicsOpti
 
     if (key === "width" || key === "max width") {
       const parsed = parseLatexLength(val);
+      delete out.widthFraction;
+      delete out.widthPt;
       if (parsed.css) out.cssWidth = parsed.css;
       if (parsed.fraction !== undefined) out.widthFraction = parsed.fraction;
       if (parsed.pt !== undefined) out.widthPt = parsed.pt;
     } else if (key === "height" || key === "max height") {
       const parsed = parseLatexLength(val);
+      delete out.heightPt;
       if (parsed.css) out.cssHeight = parsed.css;
       if (parsed.pt !== undefined) out.heightPt = parsed.pt;
     } else if (key === "scale") {
-      const num = parseFloat(val);
+      const num = parseFloat(val.replace(/^\{|\}$/g, ""));
       if (Number.isFinite(num) && num > 0 && num <= 5) {
         out.scale = num;
         if (!out.cssWidth) {
           const pct = Math.max(5, Math.min(100, Math.round(num * 100)));
           out.cssWidth = `${pct}%`;
-          out.widthFraction = pct / 100;
         }
       }
     } else if (key === "angle") {
-      const deg = parseFloat(val);
+      const deg = parseFloat(val.replace(/^\{|\}$/g, ""));
       if (Number.isFinite(deg)) out.angle = deg;
-    } else if (key === "page") {
-      const p = parseInt(val, 10);
-      if (Number.isFinite(p) && p >= 1) out.page = p;
+    } else if (key === "page" || key === "pages") {
+      const cleanedPage = val.replace(/^\{|\}$/g, "").trim();
+      const firstNumM = /(\d+)/.exec(cleanedPage);
+      if (firstNumM) {
+        const p = parseInt(firstNumM[1], 10);
+        if (Number.isFinite(p) && p >= 1) out.page = p;
+      }
     } else if (key === "keepaspectratio") {
       out.keepAspectRatio = val.toLowerCase() !== "false";
     }
@@ -404,40 +446,75 @@ function readBibValue(src: string, start: number): { value: string; nextPos: num
   return { value: parts.join("").replace(/\s+/g, " ").trim(), nextPos: i };
 }
 
+function stripBibComments(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === "%") {
+          let bs = 0;
+          for (let k = i - 1; k >= 0 && line[k] === "\\"; k--) bs++;
+          if (bs % 2 === 0) return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join("\n");
+}
+
 export function parseBibTeX(bibText: string): BibEntry[] {
   const entries: BibEntry[] = [];
   if (!bibText) return entries;
+  const cleanText = stripBibComments(bibText);
 
   let i = 0;
-  while (i < bibText.length) {
-    const atIdx = bibText.indexOf("@", i);
+  while (i < cleanText.length) {
+    const atIdx = cleanText.indexOf("@", i);
     if (atIdx < 0) break;
     i = atIdx + 1;
 
-    const typeM = /^([a-zA-Z]+)/.exec(bibText.slice(i));
+    const typeM = /^([a-zA-Z]+)/.exec(cleanText.slice(i));
     if (!typeM) continue;
     const type = typeM[1].toLowerCase();
     i += typeM[0].length;
-    while (i < bibText.length && /\s/.test(bibText[i])) i++;
+    while (i < cleanText.length && /\s/.test(cleanText[i])) i++;
 
-    const openChar = bibText[i];
+    const openChar = cleanText[i];
     if (openChar !== "{" && openChar !== "(") continue;
     const closeChar = openChar === "{" ? "}" : ")";
     i++;
 
-    // Find matching entry closing brace
+    // Find matching entry closing delimiter while respecting nested {...} and "..."
     let depth = 1;
+    let braceNest = openChar === "{" ? 1 : 0;
+    let inQuotes = false;
     const bodyStart = i;
-    while (i < bibText.length && depth > 0) {
-      if (bibText[i] === "\\" && i + 1 < bibText.length) {
+    while (i < cleanText.length && depth > 0) {
+      const ch = cleanText[i];
+      if (ch === "\\" && i + 1 < cleanText.length) {
         i += 2;
         continue;
       }
-      if (bibText[i] === openChar) depth++;
-      else if (bibText[i] === closeChar) depth--;
+      if (ch === '"' && braceNest <= (openChar === "{" ? 1 : 0)) {
+        inQuotes = !inQuotes;
+        i++;
+        continue;
+      }
+      if (!inQuotes) {
+        if (ch === "{") {
+          braceNest++;
+          if (openChar === "{") depth++;
+        } else if (ch === "}") {
+          if (braceNest > 0) braceNest--;
+          if (openChar === "{") depth--;
+        } else if (openChar === "(" && braceNest === 0) {
+          if (ch === "(") depth++;
+          else if (ch === ")") depth--;
+        }
+      }
       i++;
     }
-    const body = bibText.slice(bodyStart, depth === 0 ? i - 1 : i);
+    const body = cleanText.slice(bodyStart, depth === 0 ? i - 1 : i);
     if (type === "comment" || type === "preamble" || type === "string") continue;
 
     const firstComma = body.indexOf(",");
@@ -470,9 +547,55 @@ export function parseBibTeX(bibText: string): BibEntry[] {
   return entries;
 }
 
+const BIB_ACCENT_MAP: Record<string, Record<string, string>> = {
+  '"': { a: "ä", e: "ë", i: "ï", o: "ö", u: "ü", y: "ÿ", A: "Ä", E: "Ë", I: "Ï", O: "Ö", U: "Ü" },
+  "'": { a: "á", e: "é", i: "í", o: "ó", u: "ú", y: "ý", c: "ć", n: "ń", A: "Á", E: "É", I: "Í", O: "Ó", U: "Ú" },
+  "`": { a: "à", e: "è", i: "ì", o: "ò", u: "ù", A: "À", E: "È", I: "Ì", O: "Ò", U: "Ù" },
+  "^": { a: "â", e: "ê", i: "î", o: "ô", u: "û", A: "Â", E: "Ê", I: "Î", O: "Ô", U: "Û" },
+  "~": { a: "ã", n: "ñ", o: "õ", A: "Ã", N: "Ñ", O: "Õ" },
+};
+
 function cleanBibField(val: string | undefined): string {
   if (!val) return "";
-  return val.replace(/\{([^{}]*)\}/g, "$1").trim();
+  // Decode common BibTeX TeX accent commands first
+  let s = val
+    .replace(/\{\\(["'`^~])\{?([a-zA-Z])\}?\}/g, (full, acc: string, ch: string) => {
+      return BIB_ACCENT_MAP[acc]?.[ch] ?? full;
+    })
+    .replace(/\\(["'`^~])\{?([a-zA-Z])\}?/g, (full, acc: string, ch: string) => {
+      return BIB_ACCENT_MAP[acc]?.[ch] ?? full;
+    })
+    .replace(/\\c\{([cCsS])\}/g, (_, ch: string) =>
+      ch === "c" ? "ç" : ch === "C" ? "Ç" : ch === "s" ? "ş" : "Ş"
+    );
+
+  // Strip ONLY non-command case-preserving braces (not preceded by \command, ^, or _)
+  let out = "";
+  const keepCloseStack: boolean[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length) {
+      out += ch + s[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "{") {
+      // Check if preceded by a LaTeX command/arg or math script (^ / _ / })
+      const prev = out.trimEnd();
+      const isCmdArg =
+        /(?:\\[a-zA-Z]+\*?(?:\[[^\]]*\])?|[\^_}])$/.test(prev);
+      keepCloseStack.push(isCmdArg);
+      if (isCmdArg) out += "{";
+      continue;
+    }
+    if (ch === "}") {
+      const keep = keepCloseStack.pop();
+      if (keep) out += "}";
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 export function formatBibEntryLatex(entry: BibEntry): string {
@@ -517,17 +640,18 @@ export function formatBibEntryLatex(entry: BibEntry): string {
 /* ==================== CSV / TSV PARSER ==================== */
 
 export function parseCsvTable(text: string, isTsv = false): string[][] {
+  const cleanText = (text || "").replace(/^\uFEFF/, "");
   const delimiter = isTsv ? "\t" : ",";
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let inQuotes = false;
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (text[i + 1] === '"') {
+        if (cleanText[i + 1] === '"') {
           cell += '"';
           i++;
         } else {
@@ -538,13 +662,15 @@ export function parseCsvTable(text: string, isTsv = false): string[][] {
       }
       continue;
     }
-    if (ch === '"') {
+    // Only enter RFC 4180 quoted mode at the very start of a field (ignoring leading spaces)
+    if (ch === '"' && cell.trim().length === 0) {
+      cell = "";
       inQuotes = true;
     } else if (ch === delimiter) {
       row.push(cell.trim());
       cell = "";
     } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
+      if (ch === "\r" && cleanText[i + 1] === "\n") i++;
       row.push(cell.trim());
       if (row.some((c) => c.length > 0)) rows.push(row);
       row = [];
@@ -563,8 +689,25 @@ export function parseCsvTable(text: string, isTsv = false): string[][] {
 export function ensureUsePackageInSource(source: string, pkgName: string): string {
   const cleanPkg = pkgName.trim();
   if (!cleanPkg) return source;
-  const rx = new RegExp(`\\\\(?:usepackage|RequirePackage)(?:\\[[^\\]]*\\])?\\{[^}]*\\b${cleanPkg}\\b[^}]*\\}`);
-  if (rx.test(source)) return source;
+  // Strip % comments before checking whether package is already loaded
+  const uncommented = source
+    .split(/\r?\n/)
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === "%") {
+          let bs = 0;
+          for (let k = i - 1; k >= 0 && line[k] === "\\"; k--) bs++;
+          if (bs % 2 === 0) return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join("\n");
+  const escapedPkg = cleanPkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp(
+    `\\\\(?:usepackage|RequirePackage)(?:\\[[^\\]]*\\])?\\{[^}]*\\b${escapedPkg}\\b[^}]*\\}`
+  );
+  if (rx.test(uncommented)) return source;
 
   const lineToInsert = `\\usepackage{${cleanPkg}}`;
   const lines = source.split(/\r?\n/);
@@ -578,7 +721,7 @@ export function ensureUsePackageInSource(source: string, pkgName: string): strin
     lines.splice(insertAtLine, 0, lineToInsert);
     return lines.join("\n");
   }
-  return source;
+  return `${lineToInsert}\n${source}`;
 }
 
 function makeLabelSlug(path: string): string {
@@ -699,8 +842,8 @@ export async function createProjectFileFromBrowserFile(
   const now = Date.now();
 
   if (isTextEditableProjectFile(kind, path)) {
-    const textContent = await file.text();
-    const isSvg = getFileExtension(path) === "svg";
+    const textContent = (await file.text()).replace(/\r\n?/g, "\n");
+    const isSvg = getFileExtension(path) === "svg" || mimeType.toLowerCase() === "image/svg+xml";
     let dataUrl: string | undefined;
     let width: number | undefined;
     let height: number | undefined;
@@ -737,7 +880,10 @@ export async function createProjectFileFromBrowserFile(
   let pageCount: number | undefined;
 
   if (kind === "image") {
-    const fullUrl = bytesToDataUrl(bytes, mimeType);
+    const fullUrl =
+      mimeType.toLowerCase() === "image/svg+xml"
+        ? svgTextToSafeDataUrl(new TextDecoder().decode(bytes))
+        : bytesToDataUrl(bytes, mimeType);
     if (isSafeDisplayImageDataUrl(fullUrl)) {
       previewDataUrl = fullUrl;
       const dims = await measureImageDataUrl(fullUrl);
@@ -930,16 +1076,13 @@ export async function exportLatexProjectToZip(
       }
     }
     if (file.dataUrl) {
-      const comma = file.dataUrl.indexOf(",");
-      if (comma > 0) {
-        try {
-          const bin = atob(file.dataUrl.slice(comma + 1));
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          entries.push({ name: cleanPath, data: bytes });
-        } catch {
-          // skip unreadable dataUrl
-        }
+      // Never write a PDF's PNG preview image bytes under a .pdf filename
+      if (file.kind === "pdf" && !/^data:application\/pdf;/i.test(file.dataUrl)) {
+        continue;
+      }
+      const decoded = dataUrlToBytes(file.dataUrl);
+      if (decoded && decoded.bytes.byteLength > 0) {
+        entries.push({ name: cleanPath, data: decoded.bytes });
       }
     }
   }
@@ -993,7 +1136,7 @@ export async function importLatexZipArchive(
 
   const texTexts = new Map<string, string>();
   for (const te of texEntries) {
-    const txt = (await archive.readText(te.raw)) ?? "";
+    const txt = ((await archive.readText(te.raw)) ?? "").replace(/\r\n?/g, "\n");
     texTexts.set(te.raw, txt);
   }
 
@@ -1013,99 +1156,114 @@ export async function importLatexZipArchive(
   }
 
   const attachedFiles: MoonLatexProjectFile[] = [];
+  const writtenBlobKeys: string[] = [];
   const now = Date.now();
 
-  for (const entry of normalizedEntries) {
-    if (mainEntry && entry.raw === mainEntry.raw) continue;
-    const path = makeUniqueProjectPath(entry.path, attachedFiles);
-    const mimeType = inferMimeTypeFromPath(path);
-    const kind = inferProjectFileKind(path, mimeType);
-    const id = makeLatexAssetId("lxf");
+  try {
+    for (const entry of normalizedEntries) {
+      if (mainEntry && entry.raw === mainEntry.raw) continue;
+      const path = makeUniqueProjectPath(entry.path, attachedFiles);
+      const mimeType = inferMimeTypeFromPath(path);
+      const kind = inferProjectFileKind(path, mimeType);
+      const id = makeLatexAssetId("lxf");
 
-    if (isTextEditableProjectFile(kind, path)) {
-      const textContent = texTexts.get(entry.raw) ?? (await archive.readText(entry.raw)) ?? "";
-      const isSvg = getFileExtension(path) === "svg";
-      let dataUrl: string | undefined;
-      let width: number | undefined;
-      let height: number | undefined;
-      if (isSvg) {
-        const svgUrl = svgTextToSafeDataUrl(textContent);
-        const dims = await measureImageDataUrl(svgUrl);
-        if (dims) {
-          width = dims.width;
-          height = dims.height;
-        }
-        if (svgUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS) {
-          dataUrl = svgUrl;
-        }
-      }
-      attachedFiles.push({
-        id,
-        path,
-        kind,
-        mimeType,
-        size: new TextEncoder().encode(textContent).byteLength,
-        updatedAt: now,
-        textContent,
-        ...(dataUrl ? { dataUrl } : {}),
-        ...(width ? { width } : {}),
-        ...(height ? { height } : {}),
-      });
-    } else {
-      const entryBytes = await archive.readBytes(entry.raw);
-      if (!entryBytes) continue;
-      const blobKey = makeLatexAssetId("lxblob");
-      let previewDataUrl: string | undefined;
-      let width: number | undefined;
-      let height: number | undefined;
-      let pageCount: number | undefined;
-
-      if (kind === "image") {
-        const fullUrl = bytesToDataUrl(entryBytes, mimeType);
-        if (isSafeDisplayImageDataUrl(fullUrl)) {
-          previewDataUrl = fullUrl;
-          const dims = await measureImageDataUrl(fullUrl);
+      if (isTextEditableProjectFile(kind, path)) {
+        const textContent = (
+          texTexts.get(entry.raw) ??
+          (await archive.readText(entry.raw)) ??
+          ""
+        ).replace(/\r\n?/g, "\n");
+        const isSvg = getFileExtension(path) === "svg";
+        let dataUrl: string | undefined;
+        let width: number | undefined;
+        let height: number | undefined;
+        if (isSvg) {
+          const svgUrl = svgTextToSafeDataUrl(textContent);
+          const dims = await measureImageDataUrl(svgUrl);
           if (dims) {
             width = dims.width;
             height = dims.height;
           }
+          if (svgUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS) {
+            dataUrl = svgUrl;
+          }
         }
-      } else if (kind === "pdf") {
-        const rendered = await renderPdfFirstPagePreview(entryBytes);
-        if (rendered) {
-          previewDataUrl = rendered.dataUrl;
-          width = rendered.width;
-          height = rendered.height;
-          pageCount = rendered.pageCount;
+        attachedFiles.push({
+          id,
+          path,
+          kind,
+          mimeType,
+          size: new TextEncoder().encode(textContent).byteLength,
+          updatedAt: now,
+          textContent,
+          ...(dataUrl ? { dataUrl } : {}),
+          ...(width ? { width } : {}),
+          ...(height ? { height } : {}),
+        });
+      } else {
+        const entryBytes = await archive.readBytes(entry.raw);
+        if (!entryBytes) continue;
+        const blobKey = makeLatexAssetId("lxblob");
+        let previewDataUrl: string | undefined;
+        let width: number | undefined;
+        let height: number | undefined;
+        let pageCount: number | undefined;
+
+        if (kind === "image") {
+          const fullUrl =
+            mimeType.toLowerCase() === "image/svg+xml"
+              ? svgTextToSafeDataUrl(new TextDecoder().decode(entryBytes))
+              : bytesToDataUrl(entryBytes, mimeType);
+          if (isSafeDisplayImageDataUrl(fullUrl)) {
+            previewDataUrl = fullUrl;
+            const dims = await measureImageDataUrl(fullUrl);
+            if (dims) {
+              width = dims.width;
+              height = dims.height;
+            }
+          }
+        } else if (kind === "pdf") {
+          const rendered = await renderPdfFirstPagePreview(entryBytes);
+          if (rendered) {
+            previewDataUrl = rendered.dataUrl;
+            width = rendered.width;
+            height = rendered.height;
+            pageCount = rendered.pageCount;
+          }
         }
+
+        await saveLatexAsset(blobKey, entryBytes, mimeType, {
+          previewDataUrl,
+          width,
+          height,
+          pageCount,
+        });
+        writtenBlobKeys.push(blobKey);
+
+        const inlineUrl =
+          previewDataUrl && previewDataUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS
+            ? previewDataUrl
+            : "";
+
+        attachedFiles.push({
+          id,
+          path,
+          kind,
+          mimeType,
+          size: entryBytes.byteLength,
+          updatedAt: now,
+          blobKey,
+          ...(inlineUrl ? { dataUrl: inlineUrl } : {}),
+          ...(width ? { width } : {}),
+          ...(height ? { height } : {}),
+          ...(pageCount ? { pageCount } : {}),
+        });
       }
-
-      await saveLatexAsset(blobKey, entryBytes, mimeType, {
-        previewDataUrl,
-        width,
-        height,
-        pageCount,
-      });
-
-      const inlineUrl =
-        previewDataUrl && previewDataUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS
-          ? previewDataUrl
-          : "";
-
-      attachedFiles.push({
-        id,
-        path,
-        kind,
-        mimeType,
-        size: entryBytes.byteLength,
-        updatedAt: now,
-        blobKey,
-        ...(inlineUrl ? { dataUrl: inlineUrl } : {}),
-        ...(width ? { width } : {}),
-        ...(height ? { height } : {}),
-        ...(pageCount ? { pageCount } : {}),
-      });
     }
+  } catch (err) {
+    // Roll back any IndexedDB blobs persisted before the archive error
+    await Promise.all(writtenBlobKeys.map((k) => deleteLatexAsset(k).catch(() => {})));
+    throw err;
   }
 
   const fallbackBase = zipFileName.replace(/\.zip$/i, "") || "Project";

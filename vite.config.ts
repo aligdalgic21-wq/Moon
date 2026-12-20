@@ -367,10 +367,10 @@ self.addEventListener("activate", (event) => {
 
       await self.clients.claim();
 
-      // Quietly warm remaining PDF.js CMaps in the background without blocking activation
+      // Warm remaining PDF.js CMaps inside activate waitUntil so the browser keeps the SW alive
       if (PDFJS_EXTRA_URLS.length > 0) {
         const pdfjsCache = await caches.open(PDFJS_CACHE);
-        void cacheUrlsInBatches(pdfjsCache, PDFJS_EXTRA_URLS, 4);
+        await cacheUrlsInBatches(pdfjsCache, PDFJS_EXTRA_URLS, 4);
       }
     })()
   );
@@ -450,7 +450,8 @@ self.addEventListener("fetch", (event) => {
         if (cached) return cleanResponse(cached);
         try {
           const networkRes = await fetch(req);
-          if (networkRes && networkRes.ok) {
+          const ctype = (networkRes?.headers?.get("content-type") || "").toLowerCase();
+          if (networkRes && networkRes.ok && !ctype.includes("text/html")) {
             const cleaned = await cleanResponse(networkRes);
             await pdfjsCache.put(url.pathname, cleaned.clone()).catch(() => {});
             return cleaned;
@@ -475,7 +476,8 @@ self.addEventListener("fetch", (event) => {
         if (cached) return cleanResponse(cached);
         try {
           const networkRes = await fetch(req);
-          if (networkRes && networkRes.ok) {
+          const ctype = (networkRes?.headers?.get("content-type") || "").toLowerCase();
+          if (networkRes && networkRes.ok && !ctype.includes("text/html")) {
             const cleaned = await cleanResponse(networkRes);
             const cache = await caches.open(CACHE_NAME);
             await cache.put(url.pathname, cleaned.clone()).catch(() => {});
@@ -498,9 +500,11 @@ self.addEventListener("fetch", (event) => {
         const cached = (await cache.match(req)) || (await cache.match(url.pathname));
         const fetchPromise = fetch(req)
           .then(async (res) => {
-            if (res && res.ok) {
+            const ctype = (res?.headers?.get("content-type") || "").toLowerCase();
+            const isHtmlPath = url.pathname === "/" || url.pathname.endsWith(".html");
+            if (res && res.ok && (isHtmlPath || !ctype.includes("text/html"))) {
               const cleaned = await cleanResponse(res);
-              await cache.put(url.pathname, cleaned.clone()).catch(() => {});
+              await cache.put(req, cleaned.clone()).catch(() => {});
               return cleaned;
             }
             return res;

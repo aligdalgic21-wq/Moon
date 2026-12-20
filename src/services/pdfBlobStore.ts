@@ -14,10 +14,73 @@ export interface PdfCoverThumb {
   numPages?: number;
 }
 
+const MAX_MEMORY_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_THUMB_CACHE_ENTRIES = 120;
+
 const memoryCache = new Map<string, Uint8Array>();
+let memoryCacheBytes = 0;
 const thumbMemoryCache = new Map<string, PdfCoverThumb>();
+const keyMutationRev = new Map<string, number>();
+let globalClearRev = 0;
 let persistenceRequested = false;
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+
+function bumpKeyRev(key: string): number {
+  const next = (keyMutationRev.get(key) ?? 0) + 1;
+  keyMutationRev.set(key, next);
+  return next;
+}
+
+function getKeyRev(key: string): number {
+  return keyMutationRev.get(key) ?? 0;
+}
+
+function setMemoryCacheEntry(key: string, copy: Uint8Array): void {
+  const existing = memoryCache.get(key);
+  if (existing) {
+    memoryCacheBytes = Math.max(0, memoryCacheBytes - existing.byteLength);
+    memoryCache.delete(key);
+  }
+  if (copy.byteLength > MAX_MEMORY_CACHE_BYTES) {
+    // Still keep the single active large PDF cached while evicting older entries
+    memoryCache.clear();
+    memoryCacheBytes = 0;
+    memoryCache.set(key, copy);
+    memoryCacheBytes = copy.byteLength;
+    return;
+  }
+  while (memoryCacheBytes + copy.byteLength > MAX_MEMORY_CACHE_BYTES && memoryCache.size > 0) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = memoryCache.get(oldestKey);
+    memoryCache.delete(oldestKey);
+    if (oldest) {
+      memoryCacheBytes = Math.max(0, memoryCacheBytes - oldest.byteLength);
+    }
+  }
+  memoryCache.set(key, copy);
+  memoryCacheBytes += copy.byteLength;
+}
+
+function deleteMemoryCacheEntry(key: string): void {
+  const existing = memoryCache.get(key);
+  if (existing) {
+    memoryCacheBytes = Math.max(0, memoryCacheBytes - existing.byteLength);
+    memoryCache.delete(key);
+  }
+}
+
+function setThumbMemoryCacheEntry(key: string, thumb: PdfCoverThumb): void {
+  if (thumbMemoryCache.has(key)) {
+    thumbMemoryCache.delete(key);
+  }
+  while (thumbMemoryCache.size >= MAX_THUMB_CACHE_ENTRIES) {
+    const oldestKey = thumbMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    thumbMemoryCache.delete(oldestKey);
+  }
+  thumbMemoryCache.set(key, thumb);
+}
 
 function requestPersistentStorageOnce(): void {
   if (persistenceRequested) return;
@@ -252,9 +315,10 @@ async function loadFromIndexedDb(key: string): Promise<Uint8Array | null> {
 export async function savePdfBinary(key: string, bytes: Uint8Array): Promise<boolean> {
   if (!key || !bytes || bytes.byteLength === 0) return false;
   requestPersistentStorageOnce();
+  bumpKeyRev(key);
   // Always keep a clean independent copy in memory so PDF.js worker buffer transfers never detach it
   const copy = new Uint8Array(bytes);
-  memoryCache.set(key, copy);
+  setMemoryCacheEntry(key, copy);
 
   // Dual persistence: IndexedDB primary + Cache Storage mirror for offline/Safari resilience
   const [idbOk, cacheOk] = await Promise.all([
@@ -267,13 +331,24 @@ export async function savePdfBinary(key: string, bytes: Uint8Array): Promise<boo
 export async function loadPdfBinary(key: string): Promise<Uint8Array | null> {
   if (!key) return null;
   const cached = memoryCache.get(key);
-  if (cached && cached.byteLength > 0) return new Uint8Array(cached);
+  if (cached && cached.byteLength > 0) {
+    // Refresh LRU recency
+    memoryCache.delete(key);
+    memoryCache.set(key, cached);
+    return new Uint8Array(cached);
+  }
+
+  const startKeyRev = getKeyRev(key);
+  const startClearRev = globalClearRev;
 
   // 1. Primary: IndexedDB (with automatic stale-connection reconnect retry)
   const fromIdb = await loadFromIndexedDb(key);
   if (fromIdb && fromIdb.byteLength > 0) {
+    if (getKeyRev(key) !== startKeyRev || globalClearRev !== startClearRev) {
+      return null;
+    }
     const copy = new Uint8Array(fromIdb);
-    memoryCache.set(key, copy);
+    setMemoryCacheEntry(key, copy);
     // Quietly ensure Cache Storage mirror exists as secondary offline backup
     void saveToCacheMirror(key, copy);
     return new Uint8Array(copy);
@@ -282,8 +357,11 @@ export async function loadPdfBinary(key: string): Promise<Uint8Array | null> {
   // 2. Fallback: Cache Storage mirror (self-heals IndexedDB automatically when recovered)
   const fromMirror = await loadFromCacheMirror(key);
   if (fromMirror && fromMirror.byteLength > 0) {
+    if (getKeyRev(key) !== startKeyRev || globalClearRev !== startClearRev) {
+      return null;
+    }
     const copy = new Uint8Array(fromMirror);
-    memoryCache.set(key, copy);
+    setMemoryCacheEntry(key, copy);
     void saveToIndexedDb(key, copy);
     return new Uint8Array(copy);
   }
@@ -296,7 +374,7 @@ export function getCachedPdfCoverThumb(key: string): PdfCoverThumb | null {
 }
 
 export async function savePdfCoverThumb(key: string, thumb: PdfCoverThumb): Promise<void> {
-  thumbMemoryCache.set(key, thumb);
+  setThumbMemoryCacheEntry(key, thumb);
 
   await withBlobDbRetry(
     (db) => {
@@ -320,6 +398,9 @@ export async function savePdfCoverThumb(key: string, thumb: PdfCoverThumb): Prom
 export async function loadPdfCoverThumb(key: string): Promise<PdfCoverThumb | null> {
   const cached = thumbMemoryCache.get(key);
   if (cached) return cached;
+
+  const startKeyRev = getKeyRev(key);
+  const startClearRev = globalClearRev;
 
   const loaded = await withBlobDbRetry<PdfCoverThumb | null>(
     (db) => {
@@ -346,14 +427,16 @@ export async function loadPdfCoverThumb(key: string): Promise<PdfCoverThumb | nu
     null
   );
 
-  if (loaded) {
-    thumbMemoryCache.set(key, loaded);
+  if (loaded && getKeyRev(key) === startKeyRev && globalClearRev === startClearRev) {
+    setThumbMemoryCacheEntry(key, loaded);
+    return loaded;
   }
-  return loaded;
+  return null;
 }
 
 export async function deletePdfBinary(key: string): Promise<void> {
-  memoryCache.delete(key);
+  bumpKeyRev(key);
+  deleteMemoryCacheEntry(key);
   thumbMemoryCache.delete(key);
 
   await Promise.all([
@@ -383,7 +466,9 @@ export async function deletePdfBinary(key: string): Promise<void> {
 }
 
 export async function clearAllPdfBinaries(): Promise<void> {
+  globalClearRev += 1;
   memoryCache.clear();
+  memoryCacheBytes = 0;
   thumbMemoryCache.clear();
 
   await Promise.all([

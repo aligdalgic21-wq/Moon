@@ -71,10 +71,12 @@ import {
   type LoadedLatexPackageMap,
 } from "../services/latexPackageManager";
 import {
+  dataUrlToBytes,
   deleteLatexAsset,
   hydrateLatexProjectAssets,
   LATEX_INLINE_DATAURL_MAX_CHARS,
   loadLatexAssetBytes,
+  sanitizeDisplayImageDataUrl,
   svgTextToSafeDataUrl,
 } from "../services/latexAssetStore";
 import {
@@ -301,6 +303,26 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const imageUploadInputRef = useRef<HTMLInputElement | null>(null);
   const projectFileUploadInputRef = useRef<HTMLInputElement | null>(null);
   const tabStopsRef = useRef<number[]>([]);
+  const dataRef = useRef<MoonLatexData>(data);
+  dataRef.current = data;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const cleanupProjectFileBlobs = (filesToClean: MoonLatexProjectFile[]) => {
+    const seen = new Set<string>();
+    for (const pf of filesToClean) {
+      if (pf.blobKey && !seen.has(pf.blobKey)) {
+        seen.add(pf.blobKey);
+        void deleteLatexAsset(pf.blobKey);
+      }
+    }
+  };
 
   const mainSource = data.source || "";
   const projectFiles = useMemo(() => data.files ?? [], [data.files]);
@@ -310,7 +332,10 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     [activeFileId, projectFiles]
   );
   const isEditingTextSubfile = Boolean(
-    activeProjectFile && isTextEditableProjectFile(activeProjectFile.kind, activeProjectFile.path)
+    activeProjectFile &&
+      (typeof activeProjectFile.textContent === "string" ||
+        (!activeProjectFile.blobKey &&
+          isTextEditableProjectFile(activeProjectFile.kind, activeProjectFile.path)))
   );
   const isInspectingBinaryAsset = Boolean(activeProjectFile && !isEditingTextSubfile);
   const sourceText = isEditingTextSubfile
@@ -370,13 +395,20 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     return s;
   }, [projectFiles]);
 
-  const requestedPackages = useMemo(
-    () =>
-      extractRequestedPackages(mainSource).filter(
-        (p) => !localStyleNameSet.has(p.name.toLowerCase())
-      ),
-    [mainSource, localStyleNameSet]
-  );
+  const requestedPackages = useMemo(() => {
+    const combinedSources = [
+      mainSource,
+      ...projectFiles
+        .filter(
+          (pf) =>
+            (pf.kind === "tex" || pf.kind === "style") && typeof pf.textContent === "string"
+        )
+        .map((pf) => pf.textContent || ""),
+    ].join("\n");
+    return extractRequestedPackages(combinedSources).filter(
+      (p) => !localStyleNameSet.has(p.name.toLowerCase())
+    );
+  }, [mainSource, projectFiles, localStyleNameSet]);
   const requestedPkgSignature = useMemo(
     () =>
       requestedPackages
@@ -578,7 +610,27 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const ro = new ResizeObserver(syncWidth);
     ro.observe(ta);
     return () => ro.disconnect();
-  }, [viewMode, sidebarTab, data.wordWrap, activeFileId]);
+  }, [viewMode, sidebarTab, data.wordWrap, activeFileId, isInspectingBinaryAsset]);
+
+  // Reset textarea, gutter, and mirror scroll/caret cleanly when switching active project files
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (ta) {
+      ta.scrollTop = 0;
+      ta.scrollLeft = 0;
+      try {
+        ta.setSelectionRange(0, 0);
+      } catch {
+        // ignore
+      }
+    }
+    if (gutterRef.current) gutterRef.current.scrollTop = 0;
+    if (mirrorRef.current) {
+      mirrorRef.current.scrollTop = 0;
+      mirrorRef.current.scrollLeft = 0;
+    }
+    setEditorScroll({ top: 0, left: 0 });
+  }, [activeFileId]);
 
   // Reset popup navigation state when caret or source changes
   useEffect(() => {
@@ -626,7 +678,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   };
 
   const updateData = (patch: Partial<MoonLatexData>) => {
-    const next: MoonLatexData = { ...data, ...patch };
+    const next: MoonLatexData = { ...dataRef.current, ...patch };
+    dataRef.current = next;
     const words = (next.source || "")
       .replace(/\\(setcounter|addtocounter|stepcounter|refstepcounter|newcounter)\{[^}]*\}(?:\{[^}]*\})?/g, " ")
       .replace(/\\[a-zA-Z]+\*?/g, " ")
@@ -696,7 +749,13 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const src = sourceText;
     const isNewPageSnippet = snippet.includes("\\newpage");
     if (!ta || isInspectingBinaryAsset) {
-      const next = mainSource + snippet;
+      const inserted = wrapPair ? `${wrapPair[0]}${wrapPair[1]}` : snippet;
+      const curMain = dataRef.current.source || "";
+      const endDocIdx = curMain.lastIndexOf("\\end{document}");
+      const next =
+        endDocIdx >= 0
+          ? curMain.slice(0, endDocIdx) + inserted + curMain.slice(endDocIdx)
+          : curMain + inserted;
       updateData({ source: next });
       if (isNewPageSnippet) scrollPreviewToBottom();
       return;
@@ -734,7 +793,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     }
   ) => {
     const { snippet, requiredPackage } = buildInsertSnippetForProjectFile(file, opts);
-    let baseSrc = mainSource;
+    let baseSrc = dataRef.current.source || "";
     const isMainActive = !activeProjectFile;
     const ta = isMainActive ? textareaRef.current : null;
     const origCaret = ta ? ta.selectionStart ?? baseSrc.length : -1;
@@ -804,7 +863,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
-    const updatedList: MoonLatexProjectFile[] = [...projectFiles];
+    const workingList: MoonLatexProjectFile[] = [...(dataRef.current.files ?? [])];
     const newlyAdded: MoonLatexProjectFile[] = [];
 
     for (const file of incoming) {
@@ -812,12 +871,17 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
         const prefix =
           options?.folderPrefix ??
           (inferProjectFileKind(file.name, file.type) === "image" ? "images" : "");
-        const created = await createProjectFileFromBrowserFile(file, updatedList, prefix);
-        updatedList.push(created);
+        const created = await createProjectFileFromBrowserFile(file, workingList, prefix);
+        workingList.push(created);
         newlyAdded.push(created);
       } catch {
         // skip unreadable individual file
       }
+    }
+
+    if (!mountedRef.current) {
+      cleanupProjectFileBlobs(newlyAdded);
+      return;
     }
 
     if (newlyAdded.length === 0) {
@@ -827,39 +891,53 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
     // Immediately hydrate URLs for newly added images/PDFs so live preview updates right away
     const hydrated = await hydrateLatexProjectAssets(newlyAdded);
+    if (!mountedRef.current) {
+      cleanupProjectFileBlobs(newlyAdded);
+      return;
+    }
     if (Object.keys(hydrated).length > 0) {
       setAssetUrls((prev) => ({ ...prev, ...hydrated }));
+    }
+
+    // Merge against latest project files so concurrent edits aren't overwritten
+    const latestFiles = [...(dataRef.current.files ?? [])];
+    const finalAdded: MoonLatexProjectFile[] = [];
+    for (const item of newlyAdded) {
+      const uniquePath = makeUniqueProjectPath(item.path, latestFiles);
+      const mergedItem = uniquePath === item.path ? item : { ...item, path: uniquePath };
+      latestFiles.push(mergedItem);
+      finalAdded.push(mergedItem);
     }
 
     setSidebarTab("files");
 
     if (
       options?.autoInsertImages &&
-      newlyAdded.length === 1 &&
-      (newlyAdded[0].kind === "image" || newlyAdded[0].kind === "pdf")
+      finalAdded.length === 1 &&
+      (finalAdded[0].kind === "image" || finalAdded[0].kind === "pdf")
     ) {
-      insertProjectFileIntoMain(newlyAdded[0], { overrideFiles: updatedList });
+      insertProjectFileIntoMain(finalAdded[0], { overrideFiles: latestFiles });
       return;
     }
 
-    if (options?.autoInsertImages && newlyAdded.every((f) => f.kind === "image")) {
-      let nextSrc = ensureUsePackageInSource(mainSource, "graphicx");
-      const combinedSnippets = newlyAdded
+    if (options?.autoInsertImages && finalAdded.every((f) => f.kind === "image")) {
+      let nextSrc = ensureUsePackageInSource(dataRef.current.source || "", "graphicx");
+      const combinedSnippets = finalAdded
         .map((f) => buildInsertSnippetForProjectFile(f).snippet)
         .join("");
       const endDocIdx = nextSrc.lastIndexOf("\\end{document}");
       const pos = endDocIdx >= 0 ? endDocIdx : nextSrc.length;
       nextSrc = nextSrc.slice(0, pos) + combinedSnippets + nextSrc.slice(pos);
-      updateData({ source: nextSrc, files: updatedList });
-      flash(`Added & inserted ${newlyAdded.length} images`);
+      updateData({ source: nextSrc, files: latestFiles });
+      flash(`Added & inserted ${finalAdded.length} images`);
       return;
     }
 
-    updateData({ files: updatedList });
-    if (newlyAdded.length === 1) {
-      flash(`Attached ${newlyAdded[0].path}`);
+    updateData({ files: latestFiles });
+    if (finalAdded.length === 1) {
+      flash(`Attached ${finalAdded[0].path}`);
     } else {
-      flash(`Attached ${newlyAdded.length} files to project`);
+      flash(`Attached ${finalAdded.length} files to project`);
     }
   };
 
@@ -892,15 +970,18 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   };
 
   const handleDeleteProjectFile = async (file: MoonLatexProjectFile) => {
+    const currentBefore = dataRef.current.files ?? [];
     if (file.blobKey) {
-      const shared = projectFiles.some(
+      const shared = currentBefore.some(
         (other) => other.id !== file.id && other.blobKey === file.blobKey
       );
       if (!shared) {
         await deleteLatexAsset(file.blobKey);
       }
     }
-    const nextFiles = projectFiles.filter((f) => f.id !== file.id);
+    if (!mountedRef.current) return;
+    const latestFiles = dataRef.current.files ?? [];
+    const nextFiles = latestFiles.filter((f) => f.id !== file.id);
     if (activeFileId === file.id) {
       selectEditorFile(null);
     }
@@ -912,12 +993,48 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const trimmed = normalizeProjectPath(renameDraft);
     setRenamingFileId(null);
     if (!trimmed || trimmed === file.path) return;
-    const uniquePath = makeUniqueProjectPath(trimmed, projectFiles, file.id);
-    const nextKind = inferProjectFileKind(uniquePath, file.mimeType);
-    const nextMime = inferMimeTypeFromPath(uniquePath) || file.mimeType;
-    const nextFiles = projectFiles.map((f) =>
+    const currentFiles = dataRef.current.files ?? [];
+    const uniquePath = makeUniqueProjectPath(trimmed, currentFiles, file.id);
+    const isText = typeof file.textContent === "string";
+    const inferredMime = inferMimeTypeFromPath(uniquePath);
+    const ext = getFileExtension(uniquePath);
+    let nextMime: string;
+    if (isText) {
+      nextMime = inferredMime !== "application/octet-stream" ? inferredMime : "text/plain";
+    } else if (
+      ext !== "svg" &&
+      inferredMime !== "application/octet-stream" &&
+      (file.mimeType === "application/octet-stream" ||
+        inferredMime.split("/")[0] === (file.mimeType || "").split("/")[0])
+    ) {
+      nextMime = inferredMime;
+    } else {
+      nextMime = file.mimeType || inferredMime;
+    }
+    let nextKind = inferProjectFileKind(uniquePath, nextMime);
+    if (!isText && file.blobKey && (file.kind === "image" || file.kind === "pdf") && nextKind !== "image" && nextKind !== "pdf") {
+      nextKind = file.kind;
+    }
+    let nextDataUrl = file.dataUrl;
+    if (isText) {
+      if (ext === "svg") {
+        const svgUrl = svgTextToSafeDataUrl(file.textContent || "");
+        nextDataUrl = svgUrl.length < LATEX_INLINE_DATAURL_MAX_CHARS ? svgUrl : "";
+        setAssetUrls((prev) => ({ ...prev, [file.id]: svgUrl }));
+      } else if (getFileExtension(file.path) === "svg") {
+        nextDataUrl = undefined;
+      }
+    }
+    const nextFiles = currentFiles.map((f) =>
       f.id === file.id
-        ? { ...f, path: uniquePath, kind: nextKind, mimeType: nextMime, updatedAt: Date.now() }
+        ? {
+            ...f,
+            path: uniquePath,
+            kind: nextKind,
+            mimeType: nextMime,
+            dataUrl: nextDataUrl,
+            updatedAt: Date.now(),
+          }
         : f
     );
     updateData({ files: nextFiles });
@@ -939,15 +1056,17 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
         return;
       }
     }
-    if (file.dataUrl) {
-      const a = document.createElement("a");
-      a.href = file.dataUrl;
-      a.download = outName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      flash(`Downloaded ${outName}`);
-      return;
+    if (file.dataUrl && file.kind !== "pdf") {
+      const decoded = dataUrlToBytes(file.dataUrl);
+      if (decoded && decoded.bytes.byteLength > 0) {
+        triggerFileDownload(
+          decoded.bytes as BlobPart,
+          outName,
+          decoded.mimeType || file.mimeType || "application/octet-stream"
+        );
+        flash(`Downloaded ${outName}`);
+        return;
+      }
     }
     flash(`Could not download ${outName}`);
   };
@@ -971,7 +1090,15 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       if (item.kind === "file" && item.type.startsWith("image/")) {
         const f = item.getAsFile();
         if (f) {
-          const ext = (f.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+          const mimeLower = f.type.toLowerCase();
+          const ext =
+            mimeLower === "image/svg+xml"
+              ? "svg"
+              : mimeLower === "image/jpeg"
+              ? "jpg"
+              : mimeLower === "image/x-icon" || mimeLower === "image/vnd.microsoft.icon"
+              ? "ico"
+              : (mimeLower.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
           const named = new File([f], f.name && f.name !== "image.png" ? f.name : `pasted-image.${ext}`, {
             type: f.type,
           });
@@ -1230,7 +1357,16 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       if (lower.endsWith(".zip")) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const imported = await importLatexZipArchive(bytes, file.name);
+        if (!mountedRef.current) {
+          cleanupProjectFileBlobs(imported.files);
+          return;
+        }
         const hydrated = await hydrateLatexProjectAssets(imported.files);
+        if (!mountedRef.current) {
+          cleanupProjectFileBlobs(imported.files);
+          return;
+        }
+        cleanupProjectFileBlobs(dataRef.current.files ?? []);
         setAssetUrls(hydrated);
         tabStopsRef.current = [];
         setDismissedKey(null);
@@ -1247,7 +1383,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
         );
         return;
       }
-      const text = await file.text();
+      const text = (await file.text()).replace(/\r\n?/g, "\n");
+      if (!mountedRef.current) return;
       tabStopsRef.current = [];
       setDismissedKey(null);
       setActiveFileId(null);
@@ -1258,7 +1395,9 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       onRename(cleanName);
       flash(`Imported ${file.name}`);
     } catch {
-      flash("Could not read LaTeX file or project archive.");
+      if (mountedRef.current) {
+        flash("Could not read LaTeX file or project archive.");
+      }
     }
   };
 
@@ -1493,10 +1632,11 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
   };
 
   const activeAssetPreviewUrl = activeProjectFile
-    ? assetUrls[activeProjectFile.id] ||
-      (activeProjectFile.blobKey ? assetUrls[activeProjectFile.blobKey] : "") ||
-      activeProjectFile.dataUrl ||
-      ""
+    ? sanitizeDisplayImageDataUrl(
+        assetUrls[activeProjectFile.id] ||
+          (activeProjectFile.blobKey ? assetUrls[activeProjectFile.blobKey] : "") ||
+          activeProjectFile.dataUrl
+      ) || ""
     : "";
 
   const activeAssetSnippetPreview = activeProjectFile
@@ -1781,8 +1921,12 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
               <button
                 type="button"
                 onClick={() => {
+                  cleanupProjectFileBlobs(dataRef.current.files ?? []);
                   selectEditorFile(null);
-                  onChange(createBlankLatexData(), "Blank · LaTeX");
+                  const blank = createBlankLatexData();
+                  dataRef.current = blank;
+                  setAssetUrls({});
+                  onChange(blank, "Blank · LaTeX");
                   onRename("Untitled.tex");
                   flash("Started a blank LaTeX document");
                 }}
@@ -2211,10 +2355,11 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                     projectFiles.map((pf) => {
                       const isSelected = activeFileId === pf.id;
                       const thumbUrl =
-                        assetUrls[pf.id] ||
-                        (pf.blobKey ? assetUrls[pf.blobKey] : "") ||
-                        pf.dataUrl ||
-                        "";
+                        sanitizeDisplayImageDataUrl(
+                          assetUrls[pf.id] ||
+                            (pf.blobKey ? assetUrls[pf.blobKey] : "") ||
+                            pf.dataUrl
+                        ) || "";
                       const slashIdx = pf.path.lastIndexOf("/");
                       const folderPart = slashIdx >= 0 ? pf.path.slice(0, slashIdx + 1) : "";
                       const basePart = slashIdx >= 0 ? pf.path.slice(slashIdx + 1) : pf.path;
