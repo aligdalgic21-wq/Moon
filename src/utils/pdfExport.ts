@@ -40,6 +40,11 @@ import {
 } from "./latexProjectFiles";
 import { hasValidPdfHeader } from "./pdfjsConfig";
 import {
+  parseBeamerConfig,
+  parseBeamerFrameHeader,
+  readBeamerOverlay,
+} from "./latexBeamer";
+import {
   computePressureWidth,
   getDefaultPenOpacity,
   normalizePenStyle,
@@ -1242,6 +1247,11 @@ export async function exportMoonLatexToPdf(
   const cleanSrc = expandPdfInputs(stripLatexCommentsPdf(src));
   const graphicsPaths = extractGraphicsPaths(cleanSrc);
 
+  const beginDocIdxCheck = cleanSrc.indexOf("\\begin{document}");
+  const endDocIdxCheck = cleanSrc.lastIndexOf("\\end{document}");
+  const preambleCheck = beginDocIdxCheck >= 0 ? cleanSrc.slice(0, beginDocIdxCheck) : cleanSrc;
+  const beamerCfg = parseBeamerConfig(preambleCheck, cleanSrc);
+
   // Collect BibTeX entries from attached .bib files
   const allBibEntries: BibEntry[] = [];
   const bibKeyNums = new Map<string, number>();
@@ -1272,13 +1282,21 @@ export async function exportMoonLatexToPdf(
         .replace(/\\_/g, "_")
         .replace(/\\#/g, "#")
         .replace(/\\\$/g, "$")
+        .replace(/\\(?:only|uncover|visible|onslide|action)\*?\s*(?:<[^>]*>)?\s*\{([^}]*)\}/g, "$1")
+        .replace(/\\alt\s*(?:<[^>]*>)?\s*\{([^}]*)\}\s*\{[^}]*\}/g, "$1")
+        .replace(/\\temporal\s*(?:<[^>]*>)?\s*\{[^}]*\}\s*\{([^}]*)\}\s*\{[^}]*\}/g, "$1")
+        .replace(/\\note(?:\[[^\]]*\])?(?:<[^>]*>)?\{[^}]*\}/g, "")
+        .replace(/\\pause(?:\[[^\]]*\])?/g, "")
+        .replace(/\\inst\{([^}]*)\}/g, "[$1]")
+        .replace(/\\(?:alert|structure)(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
         .replace(/\\href\{[^}]*\}\{([^}]*)\}/g, "$1")
         .replace(/\\url\{([^}]*)\}/g, "$1")
-        .replace(/\\textbf\{([^}]*)\}/g, "$1")
-        .replace(/\\textit\{([^}]*)\}/g, "$1")
-        .replace(/\\emph\{([^}]*)\}/g, "$1")
-        .replace(/\\texttt\{([^}]*)\}/g, "$1")
-        .replace(/\\underline\{([^}]*)\}/g, "$1")
+        .replace(/\\textbf(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
+        .replace(/\\textit(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
+        .replace(/\\emph(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
+        .replace(/\\texttt(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
+        .replace(/\\underline(?:<[^>]*>)?\{([^}]*)\}/g, "$1")
+        .replace(/\\textcolor(?:<[^>]*>)?\{[^}]*\}\{([^}]*)\}/g, "$1")
         .replace(/\\(?:cite[pt]?|parencite|textcite|autocite)(?:\[[^\]]*\])?\{([^}]*)\}/g, (_, keys: string) => {
           const resolved = keys
             .split(",")
@@ -1292,11 +1310,500 @@ export async function exportMoonLatexToPdf(
         .replace(/\\sqrt\{([^}]*)\}/g, "sqrt($1)")
         .replace(/\\(alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|omega|infty|pm|times|cdot|leq|geq|neq|approx|sum|int|to|implies)/g, "$1")
         .replace(/\\\\(?:\[[^\]]*\])?/g, " ")
-        .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/g, " ")
+        .replace(/\\[a-zA-Z]+\*?(?:<[^>]*>)?(?:\[[^\]]*\])?/g, " ")
         .replace(/[{}]/g, "")
         .replace(/\s+/g, " ")
         .trim()
     );
+
+  // Dedicated landscape Beamer presentation PDF export
+  if (beamerCfg.isBeamer) {
+    const beamerDoc = await PDFDocument.create();
+    beamerDoc.setTitle(title);
+    const useSerif = beamerCfg.fontTheme.includes("serif") && !beamerCfg.fontTheme.includes("structure");
+    const bRegular = await beamerDoc.embedFont(
+      useSerif ? StandardFonts.TimesRoman : StandardFonts.Helvetica
+    );
+    const bBold = await beamerDoc.embedFont(
+      useSerif ? StandardFonts.TimesRomanBold : StandardFonts.HelveticaBold
+    );
+    const bItalic = await beamerDoc.embedFont(
+      useSerif ? StandardFonts.TimesRomanItalic : StandardFonts.HelveticaOblique
+    );
+    const bMono = await beamerDoc.embedFont(StandardFonts.Courier);
+
+    const slideW = beamerCfg.aspectRatio.pdfWidthPt;
+    const slideH = beamerCfg.aspectRatio.pdfHeightPt;
+    const padX = 40;
+    const contentMaxW = slideW - padX * 2;
+    const pal = beamerCfg.palette;
+
+    const hexToRgbPdf = (hex: string, fallback: ReturnType<typeof rgb>): ReturnType<typeof rgb> => {
+      const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+      if (!m) return fallback;
+      const n = Number.parseInt(m[1], 16);
+      return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+    };
+
+    const colPrimary = hexToRgbPdf(pal.primary, rgb(0.15, 0.26, 0.55));
+    const colAccent = hexToRgbPdf(pal.accent, colPrimary);
+    const colCanvas = hexToRgbPdf(pal.canvasBg, rgb(1, 1, 1));
+    const colText = hexToRgbPdf(pal.textColor, rgb(0.08, 0.09, 0.12));
+    const colMuted = hexToRgbPdf(pal.mutedColor, rgb(0.35, 0.4, 0.48));
+    const colFtBg = pal.frameTitleBg === "transparent" ? null : hexToRgbPdf(pal.frameTitleBg, colPrimary);
+    const colFtFg = hexToRgbPdf(pal.frameTitleFg, colFtBg ? rgb(1, 1, 1) : colPrimary);
+    const colAlert = hexToRgbPdf(pal.alertColor, rgb(0.72, 0.11, 0.11));
+    const colExample = hexToRgbPdf(pal.exampleColor, rgb(0.08, 0.5, 0.24));
+    const colFootBg = pal.footlineBg === "transparent" ? null : hexToRgbPdf(pal.footlineBg, colPrimary);
+    const colFootFg = hexToRgbPdf(pal.footlineFg, colFootBg ? rgb(1, 1, 1) : colMuted);
+
+    const extractMetaPdf = (cmd: string): { value: string; short: string } => {
+      const rx = new RegExp(`\\\\${cmd}(?![a-zA-Z])`, "g");
+      let m: RegExpExecArray | null;
+      let lastVal = "";
+      let lastShort = "";
+      while ((m = rx.exec(cleanSrc)) !== null) {
+        const before = cleanSrc.slice(Math.max(0, m.index - 40), m.index);
+        if (/\\(?:re|provide)?(?:new)?command\*?\s*\{?\s*$/.test(before)) continue;
+        let cur = m.index + m[0].length;
+        while (cur < cleanSrc.length && /\s/.test(cleanSrc[cur])) cur++;
+        let sh = "";
+        if (cleanSrc[cur] === "[") {
+          const cb = cleanSrc.indexOf("]", cur);
+          if (cb > cur) {
+            sh = cleanSrc.slice(cur + 1, cb).trim();
+            cur = cb + 1;
+            while (cur < cleanSrc.length && /\s/.test(cleanSrc[cur])) cur++;
+          }
+        }
+        const grp = readBalancedBracesPdf(cleanSrc, cur);
+        if (grp) {
+          lastVal = grp.value.trim();
+          lastShort = sh || lastVal;
+          rx.lastIndex = grp.nextPos;
+        }
+      }
+      return { value: lastVal, short: lastShort };
+    };
+
+    const bTitle = extractMetaPdf("title");
+    const bSub = extractMetaPdf("subtitle");
+    const bAuthor = extractMetaPdf("author");
+    const bInst = extractMetaPdf("institute");
+    const bDate = extractMetaPdf("date");
+    const resolvedBDate = bDate.value
+      ? bDate.value.replace(/\\today\b/g, new Date().toLocaleDateString())
+      : new Date().toLocaleDateString();
+
+    const bBody =
+      beginDocIdxCheck >= 0
+        ? cleanSrc.slice(
+            beginDocIdxCheck + "\\begin{document}".length,
+            endDocIdxCheck > beginDocIdxCheck ? endDocIdxCheck : undefined
+          )
+        : cleanSrc;
+
+    interface PdfBeamerSlide {
+      rawInner: string;
+      sectionTitle: string;
+      sectionIdx: number;
+    }
+    const slides: PdfBeamerSlide[] = [];
+    const beamerSecList: Array<{ index: number; title: string }> = [];
+    let curSecIdx = 0;
+    let curSecTitle = "";
+
+    let scan = 0;
+    while (scan < bBody.length) {
+      if (bBody.startsWith("\\begin{frame}", scan)) {
+        const startInner = scan + "\\begin{frame}".length;
+        let depth = 1;
+        let p = startInner;
+        while (p < bBody.length && depth > 0) {
+          if (bBody.startsWith("\\begin{frame}", p)) {
+            depth++;
+            p += "\\begin{frame}".length;
+            continue;
+          }
+          if (bBody.startsWith("\\end{frame}", p)) {
+            depth--;
+            if (depth === 0) break;
+            p += "\\end{frame}".length;
+            continue;
+          }
+          p++;
+        }
+        slides.push({
+          rawInner: bBody.slice(startInner, p),
+          sectionTitle: curSecTitle,
+          sectionIdx: curSecIdx,
+        });
+        scan = p < bBody.length ? p + "\\end{frame}".length : bBody.length;
+        continue;
+      }
+      if (bBody[scan] === "\\") {
+        const secM = /^\\section\*?(?:\s*\[[^\]]*\])?\s*\{/.exec(bBody.slice(scan));
+        if (secM) {
+          const grp = readBalancedBracesPdf(bBody, scan + secM[0].length - 1);
+          if (grp) {
+            curSecIdx++;
+            curSecTitle = stripInlineLatex(grp.value);
+            beamerSecList.push({ index: curSecIdx, title: curSecTitle });
+            scan = grp.nextPos;
+            continue;
+          }
+        }
+        const frM = /^\\frame(?![a-zA-Z])/.exec(bBody.slice(scan));
+        if (frM) {
+          let cur = scan + frM[0].length;
+          let synth = "";
+          for (let k = 0; k < 2; k++) {
+            while (cur < bBody.length && (bBody[cur] === " " || bBody[cur] === "\t")) cur++;
+            const ov = readBeamerOverlay(bBody, cur);
+            if (ov) {
+              synth += `<${ov.spec}>`;
+              cur = ov.nextPos;
+            } else if (bBody[cur] === "[") {
+              const cb = bBody.indexOf("]", cur);
+              if (cb > cur) {
+                synth += bBody.slice(cur, cb + 1);
+                cur = cb + 1;
+              }
+            }
+          }
+          while (cur < bBody.length && /\s/.test(bBody[cur])) cur++;
+          const grp = readBalancedBracesPdf(bBody, cur);
+          if (grp) {
+            slides.push({
+              rawInner: `${synth}\n${grp.value}`,
+              sectionTitle: curSecTitle,
+              sectionIdx: curSecIdx,
+            });
+            scan = grp.nextPos;
+            continue;
+          }
+        }
+      }
+      scan++;
+    }
+
+    if (slides.length === 0) {
+      slides.push({ rawInner: "\\titlepage", sectionTitle: "", sectionIdx: 0 });
+    }
+
+    const totalSlides = slides.length;
+    const wrapLines = (text: string, size: number, font: PDFFont, widthLimit: number): string[] => {
+      if (!text) return [];
+      const words = text.split(/\s+/);
+      let cur = "";
+      const outL: string[] = [];
+      for (const w of words) {
+        const cand = cur ? `${cur} ${w}` : w;
+        if (font.widthOfTextAtSize(cand, size) > widthLimit && cur) {
+          outL.push(cur);
+          cur = w;
+        } else {
+          cur = cand;
+        }
+      }
+      if (cur) outL.push(cur);
+      return outL;
+    };
+
+    for (let sIdx = 0; sIdx < slides.length; sIdx++) {
+      const sl = slides[sIdx];
+      const hdr = parseBeamerFrameHeader(sl.rawInner, beamerCfg.defaultVAlign);
+      const pg = beamerDoc.addPage([slideW, slideH]);
+      pg.drawRectangle({ x: 0, y: 0, width: slideW, height: slideH, color: colCanvas });
+
+      let sy = slideH - 28;
+      const footH = !hdr.isPlain && beamerCfg.showFootline ? 24 : 14;
+      const minY = footH + 14;
+
+      if (hdr.title || hdr.subtitle) {
+        const barH = hdr.subtitle ? 58 : 44;
+        if (colFtBg) {
+          pg.drawRectangle({ x: 0, y: slideH - barH, width: slideW, height: barH, color: colFtBg });
+        } else {
+          pg.drawLine({
+            start: { x: padX, y: slideH - barH },
+            end: { x: slideW - padX, y: slideH - barH },
+            thickness: 1,
+            color: colPrimary,
+            opacity: 0.3,
+          });
+        }
+        if (hdr.title) {
+          pg.drawText(stripInlineLatex(hdr.title).slice(0, 90), {
+            x: padX,
+            y: slideH - 28,
+            size: 17,
+            font: bBold,
+            color: colFtFg,
+          });
+        }
+        if (hdr.subtitle) {
+          pg.drawText(stripInlineLatex(hdr.subtitle).slice(0, 110), {
+            x: padX,
+            y: slideH - 46,
+            size: 10.5,
+            font: bRegular,
+            color: colFtFg,
+            opacity: 0.85,
+          });
+        }
+        if (beamerCfg.showProgressBar && !hdr.isPlain) {
+          const pct = Math.max(0.05, (sIdx + 1) / totalSlides);
+          pg.drawRectangle({
+            x: 0,
+            y: slideH - barH - 2.5,
+            width: slideW * pct,
+            height: 2.5,
+            color: colAccent,
+          });
+        }
+        sy = slideH - barH - 20;
+      }
+
+      const drawSlideText = (
+        text: string,
+        size: number,
+        font: PDFFont,
+        color: ReturnType<typeof rgb>,
+        indent = 0
+      ) => {
+        const wrapped = wrapLines(text, size, font, contentMaxW - indent);
+        const lh = size * 1.45;
+        for (const ln of wrapped) {
+          if (sy - lh < minY) return;
+          pg.drawText(ln, { x: padX + indent, y: sy - size, size, font, color });
+          sy -= lh;
+        }
+      };
+
+      const bodyLines = hdr.body.split(/\r?\n/);
+      let inSlideMath = false;
+      let inSlideCode = false;
+      let activeBlockColor: ReturnType<typeof rgb> | null = null;
+
+      for (const rawLine of bodyLines) {
+        const t = rawLine.trim();
+        if (!t) {
+          sy -= 5;
+          continue;
+        }
+        if (/^\\(titlepage|maketitle)\b/.test(t)) {
+          const cardH = bSub.value ? 86 : 64;
+          const cardY = slideH * 0.56;
+          if (pal.titleCardBg !== "transparent") {
+            pg.drawRectangle({
+              x: padX,
+              y: cardY,
+              width: contentMaxW,
+              height: cardH,
+              color: hexToRgbPdf(pal.titleCardBg, colPrimary),
+            });
+          } else {
+            pg.drawLine({
+              start: { x: padX, y: cardY },
+              end: { x: slideW - padX, y: cardY },
+              thickness: 2,
+              color: colAccent,
+            });
+          }
+          const cardFg = hexToRgbPdf(pal.titleCardFg, pal.titleCardBg === "transparent" ? colPrimary : rgb(1, 1, 1));
+          const tLines = wrapLines(stripInlineLatex(bTitle.value || title), 19, bBold, contentMaxW - 28);
+          let ty = cardY + cardH - 26;
+          for (const tl of tLines.slice(0, 2)) {
+            const tw = bBold.widthOfTextAtSize(tl, 19);
+            const tx = pal.layoutStyle === "metropolis" ? padX : Math.max(padX + 12, (slideW - tw) / 2);
+            pg.drawText(tl, { x: tx, y: ty, size: 19, font: bBold, color: cardFg });
+            ty -= 23;
+          }
+          if (bSub.value) {
+            const subStr = stripInlineLatex(bSub.value);
+            const sw = bRegular.widthOfTextAtSize(subStr, 11.5);
+            const sx = pal.layoutStyle === "metropolis" ? padX : Math.max(padX + 12, (slideW - sw) / 2);
+            pg.drawText(subStr.slice(0, 95), { x: sx, y: cardY + 14, size: 11.5, font: bRegular, color: cardFg });
+          }
+          let metaY = cardY - 26;
+          if (bAuthor.value) {
+            const aStr = stripInlineLatex(bAuthor.value.replace(/\\and(?![a-zA-Z])/g, "  ·  "));
+            const aw = bBold.widthOfTextAtSize(aStr, 12);
+            const ax = pal.layoutStyle === "metropolis" ? padX : Math.max(padX, (slideW - aw) / 2);
+            pg.drawText(aStr.slice(0, 100), { x: ax, y: metaY, size: 12, font: bBold, color: colText });
+            metaY -= 20;
+          }
+          if (bInst.value) {
+            const iStr = stripInlineLatex(bInst.value.replace(/\\and(?![a-zA-Z])/g, "  ·  "));
+            const iw = bRegular.widthOfTextAtSize(iStr, 10.5);
+            const ix = pal.layoutStyle === "metropolis" ? padX : Math.max(padX, (slideW - iw) / 2);
+            pg.drawText(iStr.slice(0, 105), { x: ix, y: metaY, size: 10.5, font: bRegular, color: colMuted });
+            metaY -= 18;
+          }
+          if (resolvedBDate) {
+            const dStr = stripInlineLatex(resolvedBDate);
+            const dw = bItalic.widthOfTextAtSize(dStr, 10);
+            const dx = pal.layoutStyle === "metropolis" ? padX : Math.max(padX, (slideW - dw) / 2);
+            pg.drawText(dStr.slice(0, 80), { x: dx, y: metaY, size: 10, font: bItalic, color: colMuted });
+          }
+          continue;
+        }
+        if (/^\\sectionpage\b/.test(t)) {
+          const secLbl = sl.sectionIdx > 0 ? `SECTION ${sl.sectionIdx}` : "SECTION";
+          const secName = sl.sectionTitle || stripInlineLatex(bTitle.value);
+          pg.drawText(secLbl, {
+            x: Math.max(padX, (slideW - bBold.widthOfTextAtSize(secLbl, 10)) / 2),
+            y: slideH * 0.56,
+            size: 10,
+            font: bBold,
+            color: colAccent,
+          });
+          pg.drawText(secName.slice(0, 80), {
+            x: Math.max(padX, (slideW - bBold.widthOfTextAtSize(secName.slice(0, 80), 20)) / 2),
+            y: slideH * 0.56 - 28,
+            size: 20,
+            font: bBold,
+            color: colText,
+          });
+          continue;
+        }
+        if (/^\\tableofcontents\b/.test(t)) {
+          for (const sec of beamerSecList) {
+            drawSlideText(`${sec.index}.  ${sec.title}`, 12.5, bBold, colPrimary, 12);
+            sy -= 4;
+          }
+          continue;
+        }
+        if (/^\\begin\{(verbatim\*?|lstlisting|minted)\}/.test(t)) {
+          inSlideCode = true;
+          continue;
+        }
+        if (/^\\end\{(verbatim\*?|lstlisting|minted)\}/.test(t)) {
+          inSlideCode = false;
+          sy -= 4;
+          continue;
+        }
+        if (inSlideCode) {
+          drawSlideText(sanitizePdfText(rawLine) || " ", 9.5, bMono, colText, 12);
+          continue;
+        }
+        if (/^\\begin\{(equation|align|gather)\*?\}/.test(t) || t === "\\[" || (t === "$$" && !inSlideMath)) {
+          inSlideMath = true;
+          continue;
+        }
+        if (/^\\end\{(equation|align|gather)\*?\}/.test(t) || t === "\\]" || t === "$$") {
+          inSlideMath = false;
+          sy -= 4;
+          continue;
+        }
+        if (inSlideMath) {
+          drawSlideText(stripInlineLatex(t), 11, bMono, colPrimary, 18);
+          continue;
+        }
+        const blkStart = /^\\begin\{(block|alertblock|exampleblock)\}(?:<[^>]*>)?\s*\{([^}]*)\}/.exec(t);
+        if (blkStart) {
+          activeBlockColor =
+            blkStart[1] === "alertblock"
+              ? colAlert
+              : blkStart[1] === "exampleblock"
+              ? colExample
+              : colPrimary;
+          sy -= 4;
+          if (blkStart[2].trim()) {
+            drawSlideText(stripInlineLatex(blkStart[2]), 11.5, bBold, activeBlockColor, 10);
+          }
+          continue;
+        }
+        if (/^\\end\{(block|alertblock|exampleblock)\}/.test(t)) {
+          activeBlockColor = null;
+          sy -= 6;
+          continue;
+        }
+        if (/^\\(begin|end)\{/.test(t) || /^\\(pause|centering|vfill|hfill|column\b)/.test(t)) {
+          continue;
+        }
+        const imgSlideM = /\\includegraphics\*?(?:<[^>]*>)?(?:\[([^\]]*)\])?\s*\{([^}]+)\}/.exec(t);
+        if (imgSlideM) {
+          const imgFile = resolveProjectFile(imgSlideM[2].trim(), projectFiles, {
+            searchDirs: graphicsPaths,
+            defaultExts: [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".pdf", ".bmp", ".avif"],
+          });
+          if (imgFile) {
+            const rawRec = await resolveProjectFileRawBytes(imgFile);
+            if (rawRec) {
+              try {
+                let emb = null;
+                if (isPngBytes(rawRec.bytes)) emb = await beamerDoc.embedPng(rawRec.bytes);
+                else if (isJpegBytes(rawRec.bytes)) emb = await beamerDoc.embedJpg(rawRec.bytes);
+                else {
+                  const dUrl =
+                    getFileExtension(imgFile.path) === "svg" && imgFile.textContent
+                      ? svgTextToSafeDataUrl(imgFile.textContent)
+                      : bytesToDataUrl(rawRec.bytes, rawRec.mimeType);
+                  const pngB = await rasterizeDataUrlToPngBytes(dUrl);
+                  if (pngB && isPngBytes(pngB)) emb = await beamerDoc.embedPng(pngB);
+                }
+                if (emb) {
+                  const imgOpts = parseIncludeGraphicsOptions(imgSlideM[1] || "");
+                  const availH = Math.max(48, sy - minY - 8);
+                  let dw = imgOpts.widthFraction ? contentMaxW * imgOpts.widthFraction : contentMaxW * 0.65;
+                  let dh = (dw / Math.max(1, emb.width)) * Math.max(1, emb.height);
+                  if (dh > availH) {
+                    const s = availH / dh;
+                    dw *= s;
+                    dh *= s;
+                  }
+                  pg.drawImage(emb, { x: (slideW - dw) / 2, y: sy - dh, width: dw, height: dh });
+                  sy -= dh + 8;
+                  continue;
+                }
+              } catch {
+                // fallback to label
+              }
+            }
+          }
+          drawSlideText(`[Image: ${sanitizePdfText(imgSlideM[2].trim())}]`, 10, bItalic, colMuted, 10);
+          continue;
+        }
+        if (/^\\item(?![a-zA-Z])/.test(t)) {
+          const rest = t.replace(/^\\item(?:\s*<[^>]*>)?(?:\s*\[[^\]]*\])?(?:\s*<[^>]*>)?\s*/, "");
+          const cleanItem = stripInlineLatex(rest);
+          if (cleanItem) {
+            drawSlideText(`•  ${cleanItem}`, 11.5, bRegular, colText, activeBlockColor ? 20 : 12);
+          }
+          continue;
+        }
+        const cleanLine = stripInlineLatex(t);
+        if (cleanLine) {
+          drawSlideText(cleanLine, 11.5, bRegular, colText, activeBlockColor ? 10 : 0);
+        }
+      }
+
+      if (!hdr.isPlain && beamerCfg.showFootline) {
+        if (colFootBg) {
+          pg.drawRectangle({ x: 0, y: 0, width: slideW, height: 22, color: colFootBg });
+        }
+        const fLeft = stripInlineLatex(bAuthor.short.replace(/\\and(?![a-zA-Z])/g, ", ")).slice(0, 42);
+        const fMid = stripInlineLatex(bTitle.short).slice(0, 48);
+        const fRight = hdr.noFrameNumbering ? "" : `${sIdx + 1} / ${totalSlides}`;
+        if (!beamerCfg.minimalFootline && fLeft) {
+          pg.drawText(fLeft, { x: 18, y: 7, size: 8.5, font: bRegular, color: colFootFg });
+        }
+        if (fMid) {
+          const mw = bRegular.widthOfTextAtSize(fMid, 8.5);
+          const mx = beamerCfg.minimalFootline ? 20 : Math.max(18, (slideW - mw) / 2);
+          pg.drawText(fMid, { x: mx, y: 7, size: 8.5, font: bRegular, color: colFootFg });
+        }
+        if (fRight) {
+          const rw = bBold.widthOfTextAtSize(fRight, 8.5);
+          pg.drawText(fRight, { x: slideW - rw - 18, y: 7, size: 8.5, font: bBold, color: colFootFg });
+        }
+      }
+    }
+
+    return beamerDoc.save();
+  }
 
   const extractNotes = (raw: string, inTitleBlock: boolean): string => {
     let out = "";

@@ -958,6 +958,443 @@
   margin: 0.65rem 0;
 }
 
+.moon-latex-paper li > p:first-child {
+  margin-top: 0;
+}
+
+.moon-latex-paper li > p:last-child {
+  margin-bottom: 0;
+}
+
+/* MoonLaTeX Beamer Presentation Slides */
+.moon-latex-paper.moon-latex-beamer-card {
+  padding: 0 !important;
+  overflow: hidden;
+  line-height: 1.5;
+}
+
+.moon-latex-paper .latex-beamer-slide {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+  background: var(--beamer-canvas-bg, #ffffff);
+  color: var(--beamer-text, #111827);
+  position: relative;
+}
+
+.moon-latex-paper .latex-beamer-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.15rem;
+  padding: 0.42rem 1.5rem;
+  background: var(--beamer-primary-dark, #192d63);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 0.72em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.moon-latex-paper .latex-beamer-headline-sec.active {
+  color: #ffffff;
+}
+
+.moon-latex-paper .latex-beamer-headline-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  margin-right: 0.35rem;
+  vertical-align: middle;
+  opacity: 0.85;
+}
+
+.moon-latex-paper .latex-beamer-header {
+  padding: 0.72rem 1.65rem 0.62rem;
+  background: var(--beamer-ft-bg, #26428b);
+  color: var(--beamer-ft-fg, #ffffff);
+}
+
+.moon-latex-paper .latex-beamer-slide.beamer-style-clean .latex-beamer-header {
+  padding: 1.15rem 1.85rem 0.4rem;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--beamer-primary, #26428b) 18%, transparent);
+}
+
+.moon-latex-paper .latex-beamer-slide.beamer-style-metropolis .latex-beamer-header {
+  padding: 0.75rem 1.8rem 0.68rem;
+}
+
+.moon-latex-paper .latex-beamer-frametitle {
+  font-size: 1.38em;
+  font-weight: 700;
+  line-height: 1.22;
+  margin: 0;
+  color: var(--beamer-ft-fg, #ffffff);
+}
+
+.moon-latex-paper .latex-beamer-framesubtitle {
+  font-size: 0.86em;
+  font-weight: 500;
+  margin-top: 0.16rem;
+  color: var(--beamer-fsub-fg, #dbeafe);
+  opacity: 0.92;
+}
+
+.moon-latex-paper .latex-beamer-progress {
+  height: 3px;
+  width: 100%;
+  background: rgba(148, 163, 184, 0.22);
+  flex-shrink: 0;
+}
+
+.moon-latex-paper .latex-beamer-progress-bar {
+  height: 100%;
+  background: var(--beamer-accent, #eb811b);
+}
+
+.moon-latex-paper .latex-beamer-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 1.15rem 1.8rem 1rem;
+  min-height: 0;
+}
+
+.moon-latex-paper .latex-beamer-body.valign-top {
+  justify-content: flex-start;
+}
+
+.moon-latex-paper .latex-beamer-body.valign-center {
+  justify-content: center;
+}
+
+.moon-latex-paper .latex-beamer-body.valign-bottom {
+  justify-content: flex-end;
+}
+
+.moon-latex-paper .latex-beamer-body p {
+  text-align: left;
+  margin: 0.4em 0;
+}
+
+.moon-latex-paper .latex-beamer-body .latex-itemize,
+.moon-latex-paper .latex-beamer-body .latex-enumerate {
+  margin: 0.42em 0;
+  padding-left: 1.45rem;
+}
+
+.moon-latex-paper .latex-beamer-body .latex-itemize li::marker,
+.moon-latex-paper .latex-beamer-body .latex-enumerate li::marker {
+  color: var(--beamer-primary, #26428b);
+  font-weight: 700;
+}
+
+.moon-latex-paper .latex-beamer-body li {
+  margin: 0.28em 0;
+}
+
+.moon-latex-paper .latex-beamer-titlepage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.85rem;
+  padding: 0.75rem 1rem;
+  flex: 1;
+}
+
+.moon-latex-paper .latex-beamer-slide.beamer-style-metropolis .latex-beamer-titlepage {
+  align-items: flex-start;
+  text-align: left;
+  padding: 1.25rem 1rem;
+}
+
+.moon-latex-paper .latex-beamer-titlecard {
+  width: 100%;
+  max-width: 92%;
+  padding: 1.15rem 1.55rem;
+  border-radius: var(--beamer-radius, 7px);
+  background: var(--beamer-title-bg, #26428b);
+  color: var(--beamer-title-fg, #ffffff);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+
+.moon-latex-paper .latex-beamer-slide.beamer-style-metropolis .latex-beamer-titlecard {
+  max-width: 100%;
+  padding: 0 0 0.75rem;
+  background: transparent;
+  box-shadow: none;
+  border-bottom: 2.5px solid var(--beamer-accent, #eb811b);
+  border-radius: 0;
+}
+
+.moon-latex-paper .latex-beamer-tp-title {
+  font-size: 1.72em;
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 0;
+  color: inherit;
+}
+
+.moon-latex-paper .latex-beamer-tp-subtitle {
+  font-size: 1.02em;
+  font-weight: 500;
+  margin-top: 0.35rem;
+  opacity: 0.9;
+}
+
+.moon-latex-paper .latex-beamer-tp-author {
+  font-size: 1.05em;
+  font-weight: 600;
+  color: var(--beamer-text, #111827);
+}
+
+.moon-latex-paper .latex-beamer-tp-institute {
+  font-size: 0.88em;
+  color: var(--beamer-muted, #475569);
+}
+
+.moon-latex-paper .latex-beamer-tp-date {
+  font-size: 0.86em;
+  color: var(--beamer-muted, #475569);
+}
+
+.moon-latex-paper .latex-beamer-tp-graphic {
+  margin-top: 0.35rem;
+  display: flex;
+  justify-content: center;
+}
+
+.moon-latex-paper .latex-beamer-sectionpage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  flex: 1;
+  padding: 1.5rem;
+}
+
+.moon-latex-paper .latex-beamer-sectionpage-num {
+  font-size: 0.82em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--beamer-accent, #26428b);
+  margin-bottom: 0.4rem;
+}
+
+.moon-latex-paper .latex-beamer-sectionpage-title {
+  font-size: 1.75em;
+  font-weight: 700;
+  color: var(--beamer-text, #0f172a);
+  padding-bottom: 0.55rem;
+  border-bottom: 2.5px solid var(--beamer-accent, #26428b);
+}
+
+.moon-latex-paper .latex-beamer-block {
+  margin: 0.65rem 0;
+  border-radius: var(--beamer-radius, 7px);
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--beamer-primary, #26428b) 22%, transparent);
+  background: var(--beamer-block-bg, #eff4fc);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+.moon-latex-paper .latex-beamer-block-head {
+  padding: 0.34rem 0.85rem;
+  font-weight: 700;
+  font-size: 0.94em;
+  background: var(--beamer-primary, #26428b);
+  color: #ffffff;
+}
+
+.moon-latex-paper .latex-beamer-block-body {
+  padding: 0.55rem 0.85rem;
+  font-size: 0.95em;
+}
+
+.moon-latex-paper .latex-beamer-block-body p {
+  margin: 0.25em 0;
+}
+
+.moon-latex-paper .latex-beamer-block-alert {
+  border-color: color-mix(in srgb, var(--beamer-alert, #b91c1c) 30%, transparent);
+  background: var(--beamer-alert-bg, #fef2f2);
+}
+
+.moon-latex-paper .latex-beamer-block-alert .latex-beamer-block-head {
+  background: var(--beamer-alert, #b91c1c);
+  color: #ffffff;
+}
+
+.moon-latex-paper .latex-beamer-block-example {
+  border-color: color-mix(in srgb, var(--beamer-example, #15803d) 30%, transparent);
+  background: var(--beamer-example-bg, #f0fdf4);
+}
+
+.moon-latex-paper .latex-beamer-block-example .latex-beamer-block-head {
+  background: var(--beamer-example, #15803d);
+  color: #ffffff;
+}
+
+.moon-latex-paper .latex-beamer-columns {
+  display: flex;
+  gap: 1.15rem;
+  width: 100%;
+  margin: 0.45rem 0;
+}
+
+.moon-latex-paper .latex-beamer-columns.align-top {
+  align-items: flex-start;
+}
+
+.moon-latex-paper .latex-beamer-columns.align-center {
+  align-items: center;
+}
+
+.moon-latex-paper .latex-beamer-columns.align-bottom {
+  align-items: flex-end;
+}
+
+.moon-latex-paper .latex-beamer-col {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.moon-latex-paper .latex-beamer-alert {
+  color: var(--beamer-alert, #b91c1c);
+  font-weight: 600;
+}
+
+.moon-latex-paper .latex-beamer-structure {
+  color: var(--beamer-primary, #26428b);
+  font-weight: 600;
+}
+
+.moon-latex-paper .latex-beamer-inst {
+  font-size: 0.72em;
+  font-weight: 700;
+  margin-left: 1px;
+  color: var(--beamer-accent, #26428b);
+}
+
+.moon-latex-paper .latex-beamer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.55rem;
+  border-radius: 4px;
+  background: var(--beamer-primary, #26428b);
+  color: #ffffff;
+  font-size: 0.8em;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.moon-latex-paper .latex-beamer-toc {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  padding: 0.35rem 0.2rem;
+}
+
+.moon-latex-paper .latex-beamer-toc-item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.02em;
+  font-weight: 600;
+  color: var(--beamer-text, #0f172a);
+}
+
+.moon-latex-paper .latex-beamer-toc-item.dimmed {
+  opacity: 0.32;
+}
+
+.moon-latex-paper .latex-beamer-toc-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  border-radius: 999px;
+  background: var(--beamer-primary, #26428b);
+  color: #ffffff;
+  font-size: 0.78em;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.moon-latex-paper .latex-beamer-toc-sub {
+  padding-left: 2.2rem;
+  font-size: 0.9em;
+  font-weight: 500;
+  color: var(--beamer-muted, #475569);
+}
+
+.moon-latex-paper .latex-beamer-toc-sub.dimmed {
+  opacity: 0.3;
+}
+
+.moon-latex-paper .latex-beamer-colorbox {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.85rem;
+  border-radius: var(--beamer-radius, 7px);
+  background: var(--beamer-block-bg, #eff4fc);
+}
+
+.moon-latex-paper .latex-beamer-footline {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.32rem 1.25rem;
+  background: var(--beamer-foot-bg, #1e3a78);
+  color: var(--beamer-foot-fg, #ffffff);
+  font-size: 0.7em;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.moon-latex-paper .latex-beamer-footline.minimal {
+  grid-template-columns: 1fr auto;
+  background: transparent;
+  color: var(--beamer-muted, #64748b);
+  padding: 0.4rem 1.5rem 0.5rem;
+}
+
+.moon-latex-paper .latex-beamer-foot-center {
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moon-latex-paper .latex-beamer-foot-left {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moon-latex-paper .latex-beamer-foot-right {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.moon-latex-paper .latex-beamer-logo {
+  position: absolute;
+  right: 1rem;
+  bottom: 2.1rem;
+  max-height: 36px;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
 .moon-reduce-motion *,
 .moon-reduce-motion *::before,
 .moon-reduce-motion *::after {

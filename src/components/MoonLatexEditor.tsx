@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
   Columns2,
   Copy,
@@ -51,6 +52,7 @@ import {
   createBlankLatexData,
   LATEX_TEMPLATES,
 } from "../utils/latexEngine";
+import { BEAMER_EXPORT_CSS, buildBeamerCssVars } from "../utils/latexBeamer";
 import {
   buildLatexDocumentIndex,
   getLatexPredictions,
@@ -193,6 +195,46 @@ const INSERT_SNIPPETS: Array<{ label: string; code: string }> = [
   { label: "New Page", code: "\n\\newpage\n" },
 ];
 
+const BEAMER_INSERT_SNIPPETS: Array<{ label: string; code: string }> = [
+  {
+    label: "New Slide",
+    code: "\n\\begin{frame}{Slide Title}\n  \\begin{itemize}\n    \\item Key point one\n    \\item Key point two\n  \\end{itemize}\n\\end{frame}\n",
+  },
+  {
+    label: "Block",
+    code: "\n\\begin{block}{Block Title}\n  Highlighted statement or theorem.\n\\end{block}\n",
+  },
+  {
+    label: "Alert Block",
+    code: "\n\\begin{alertblock}{Important}\n  Critical takeaway or caveat.\n\\end{alertblock}\n",
+  },
+  {
+    label: "Example Block",
+    code: "\n\\begin{exampleblock}{Example}\n  Worked example content.\n\\end{exampleblock}\n",
+  },
+  {
+    label: "Columns",
+    code:
+      "\n\\begin{columns}[T]\n  \\begin{column}{0.48\\textwidth}\n    Left column content.\n  \\end{column}\n  \\begin{column}{0.48\\textwidth}\n    Right column content.\n  \\end{column}\n\\end{columns}\n",
+  },
+  { label: "Section", code: "\n\\section{Section Title}\n" },
+  {
+    label: "Equation",
+    code: "\n\\begin{equation}\n  E = mc^2\n\\end{equation}\n",
+  },
+  {
+    label: "Bullets",
+    code: "\n\\begin{itemize}[<+->]\n  \\item First point\n  \\item Second point\n\\end{itemize}\n",
+  },
+  { label: "Pause", code: "\n\\pause\n" },
+  { label: "Alert", code: "\\alert{important}" },
+  {
+    label: "Table",
+    code:
+      "\n\\begin{table}\n\\centering\n\\begin{tabular}{l|c|r}\n\\hline\nItem & Metric & Value \\\\\n\\hline\nAlpha & Accuracy & 98.4\\% \\\\\nBeta & Latency & 12 ms \\\\\n\\hline\n\\end{tabular}\n\\end{table}\n",
+  },
+];
+
 const COMPLETION_KIND_BADGE: Record<LatexCompletionKind, { text: string; cls: string }> = {
   environment: { text: "ENV", cls: "bg-[#134E4A] text-[#5EEAD4]" },
   math: { text: "MATH", cls: "bg-[#1E3A5F] text-[#7DD3FC]" },
@@ -276,6 +318,11 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findWholeWord, setFindWholeWord] = useState(false);
+  const [findUseRegex, setFindUseRegex] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [findScrollNonce, setFindScrollNonce] = useState(0);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cursorLine, setCursorLine] = useState(1);
@@ -302,6 +349,9 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const imageUploadInputRef = useRef<HTMLInputElement | null>(null);
   const projectFileUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const activeMatchRef = useRef<HTMLElement | null>(null);
   const tabStopsRef = useRef<number[]>([]);
   const dataRef = useRef<MoonLatexData>(data);
   dataRef.current = data;
@@ -534,7 +584,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
   // Analyze text after caret so inline ghost text never overlaps existing text on the line or below
   const ghostLayout = useMemo(() => {
-    if (!activePrediction || caret.start !== caret.end) {
+    if (!activePrediction || caret.start !== caret.end || (findOpen && findQuery.length > 0)) {
       return {
         inlineText: "",
         inlineBadge: "",
@@ -598,7 +648,186 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       showPopup,
       showMultiLinePreview,
     };
-  }, [activePrediction, caret.start, caret.end, sourceText, data.wordWrap, textareaClientWidth]);
+  }, [activePrediction, caret.start, caret.end, sourceText, data.wordWrap, textareaClientWidth, findOpen, findQuery]);
+
+  // Real-time search matches in the currently active LaTeX / project text file
+  const findResult = useMemo<{
+    matches: Array<{ start: number; end: number }>;
+    regex: RegExp | null;
+    error: string | null;
+  }>(() => {
+    if (!findOpen || !findQuery || isInspectingBinaryAsset) {
+      return { matches: [], regex: null, error: null };
+    }
+    try {
+      let pattern = findUseRegex
+        ? findQuery
+        : findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (findWholeWord) {
+        const leadWord = /^\w/.test(findQuery) || findUseRegex;
+        const trailWord = /\w$/.test(findQuery) || findUseRegex;
+        pattern = `${leadWord ? "\\b" : ""}(?:${pattern})${trailWord ? "\\b" : ""}`;
+      }
+      const rx = new RegExp(pattern, findCaseSensitive ? "g" : "gi");
+      const matches: Array<{ start: number; end: number }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(sourceText)) !== null) {
+        if (m[0].length === 0) {
+          rx.lastIndex++;
+          continue;
+        }
+        matches.push({ start: m.index, end: m.index + m[0].length });
+        if (matches.length >= 5000) break;
+      }
+      return { matches, regex: rx, error: null };
+    } catch {
+      return { matches: [], regex: null, error: "Invalid regex" };
+    }
+  }, [
+    findOpen,
+    findQuery,
+    findCaseSensitive,
+    findWholeWord,
+    findUseRegex,
+    sourceText,
+    isInspectingBinaryAsset,
+  ]);
+
+  const safeMatchIndex =
+    findResult.matches.length > 0
+      ? Math.max(0, Math.min(activeMatchIndex, findResult.matches.length - 1))
+      : -1;
+
+  // Jump to nearest match at or after caret whenever search query/options/file change
+  useEffect(() => {
+    if (!findOpen || findResult.matches.length === 0) {
+      setActiveMatchIndex(0);
+      return;
+    }
+    const anchor = textareaRef.current?.selectionStart ?? caret.start;
+    const nextIdx = findResult.matches.findIndex((m) => m.start >= anchor);
+    setActiveMatchIndex(nextIdx >= 0 ? nextIdx : 0);
+    setFindScrollNonce((n) => n + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, findQuery, findCaseSensitive, findWholeWord, findUseRegex, activeFileId]);
+
+  // Auto-scroll editor & mirror to keep the active search match centered in view (only on search/navigation, never while typing in textarea)
+  useLayoutEffect(() => {
+    if (!findOpen || safeMatchIndex < 0 || findScrollNonce === 0) return;
+    const match = findResult.matches[safeMatchIndex];
+    if (!match) return;
+    const ta = textareaRef.current;
+    const mark = activeMatchRef.current;
+    const mirror = mirrorRef.current;
+    if (!ta) return;
+
+    const lineNum = sourceText.slice(0, match.start).split(/\r?\n/).length;
+    setCursorLine(lineNum);
+
+    if (mark) {
+      const targetTop = Math.max(0, mark.offsetTop - Math.floor(ta.clientHeight / 2) + 12);
+      ta.scrollTop = targetTop;
+      if (!(data.wordWrap ?? true)) {
+        const targetLeft = Math.max(0, mark.offsetLeft - Math.floor(ta.clientWidth / 3));
+        ta.scrollLeft = targetLeft;
+      }
+      if (gutterRef.current) gutterRef.current.scrollTop = ta.scrollTop;
+      if (mirror) {
+        mirror.scrollTop = ta.scrollTop;
+        mirror.scrollLeft = ta.scrollLeft;
+      }
+      setEditorScroll({ top: ta.scrollTop, left: ta.scrollLeft });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, safeMatchIndex, findScrollNonce, viewMode]);
+
+  const openFindBar = (focusReplace = false) => {
+    if (viewMode === "preview") setViewMode("split");
+    if (isInspectingBinaryAsset) setActiveFileId(null);
+    const ta = textareaRef.current;
+    if (ta && !isInspectingBinaryAsset) {
+      const selStart = ta.selectionStart ?? 0;
+      const selEnd = ta.selectionEnd ?? selStart;
+      if (selEnd > selStart && selEnd - selStart <= 120) {
+        const selected = ta.value.slice(selStart, selEnd);
+        if (!selected.includes("\n") && !selected.includes("\r")) {
+          setFindQuery(selected);
+        }
+      }
+    }
+    setFindOpen(true);
+    setFindScrollNonce((n) => n + 1);
+    requestAnimationFrame(() => {
+      const target = focusReplace ? replaceInputRef.current : findInputRef.current;
+      target?.focus();
+      target?.select();
+    });
+  };
+
+  const stepFindMatch = (delta: 1 | -1) => {
+    const total = findResult.matches.length;
+    if (total === 0) return;
+    if (viewMode === "preview") setViewMode("split");
+    setActiveMatchIndex((prev) => {
+      const clamped = Math.max(0, Math.min(prev, total - 1));
+      return (clamped + delta + total) % total;
+    });
+    setFindScrollNonce((n) => n + 1);
+  };
+
+  const focusActiveMatchInEditor = (closeBar = false) => {
+    if (closeBar) setFindOpen(false);
+    if (safeMatchIndex < 0) {
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
+    const match = findResult.matches[safeMatchIndex];
+    if (!match) return;
+    if (viewMode === "preview") setViewMode("split");
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(match.start, match.end);
+      setCaret({ start: match.start, end: match.end });
+      setCursorLine(sourceText.slice(0, match.start).split(/\r?\n/).length);
+    });
+  };
+
+  const findShortcutsRef = useRef({
+    openFindBar,
+    stepFindMatch,
+    findOpen,
+    hasMatches: findResult.matches.length > 0,
+  });
+  findShortcutsRef.current = {
+    openFindBar,
+    stepFindMatch,
+    findOpen,
+    hasMatches: findResult.matches.length > 0,
+  };
+
+  // Global Ctrl+F / Ctrl+H / F3 shortcuts inside MoonLaTeX
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        findShortcutsRef.current.openFindBar(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        findShortcutsRef.current.openFindBar(true);
+        return;
+      }
+      if (e.key === "F3" && findShortcutsRef.current.findOpen && findShortcutsRef.current.hasMatches) {
+        e.preventDefault();
+        findShortcutsRef.current.stepFindMatch(e.shiftKey ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Keep mirror width locked to textarea.clientWidth so wrapped lines match pixel-for-pixel
   useEffect(() => {
@@ -1116,35 +1345,48 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const ta = !activeProjectFile ? textareaRef.current : null;
     const src = mainSource;
     const endDocIdx = src.lastIndexOf("\\end{document}");
+    const isSlide = compiled.isBeamer;
+    const blockText = isSlide
+      ? "\\begin{frame}{New Slide}\n  \\begin{itemize}\n    \\item Key point\n  \\end{itemize}\n\\end{frame}"
+      : "\\newpage";
+    const noticeMsg = isSlide ? "Added a new Beamer slide" : "Opened a new page";
+
     // If cursor is outside editor or at/after \end{document}, insert cleanly right before \end{document}
     if (!ta && endDocIdx >= 0) {
       const insertPos = endDocIdx;
-      const prefix = src.slice(0, insertPos).endsWith("\n") ? "\n\\newpage\n\n" : "\n\n\\newpage\n\n";
+      const prefix = src.slice(0, insertPos).endsWith("\n")
+        ? `\n${blockText}\n\n`
+        : `\n\n${blockText}\n\n`;
       const next = src.slice(0, insertPos) + prefix + src.slice(insertPos);
       updateData({ source: next });
       scrollPreviewToBottom();
-      flash("Opened a new page");
+      flash(noticeMsg);
       return;
     }
-    if (ta && endDocIdx >= 0 && ta.selectionStart >= endDocIdx) {
+    if (ta && endDocIdx >= 0 && (ta.selectionStart >= endDocIdx || isSlide)) {
       const insertPos = endDocIdx;
-      const prefix = src.slice(0, insertPos).endsWith("\n") ? "\n\\newpage\n\n" : "\n\n\\newpage\n\n";
+      const prefix = src.slice(0, insertPos).endsWith("\n")
+        ? `\n${blockText}\n\n`
+        : `\n\n${blockText}\n\n`;
       const next = src.slice(0, insertPos) + prefix + src.slice(insertPos);
-      const nextCaret = insertPos + prefix.length - 1;
+      const nextCaret = isSlide
+        ? insertPos + prefix.indexOf("New Slide")
+        : insertPos + prefix.length - 1;
+      const nextEnd = isSlide ? nextCaret + "New Slide".length : nextCaret;
       tabStopsRef.current = [];
       updateData({ source: next });
-      setCaret({ start: nextCaret, end: nextCaret });
+      setCaret({ start: nextCaret, end: nextEnd });
       setCursorLine(next.slice(0, nextCaret).split(/\r?\n/).length);
       requestAnimationFrame(() => {
         ta.focus();
-        ta.setSelectionRange(nextCaret, nextCaret);
+        ta.setSelectionRange(nextCaret, nextEnd);
       });
       scrollPreviewToBottom();
-      flash("Opened a new page");
+      flash(noticeMsg);
       return;
     }
-    insertAtCursor("\n\\newpage\n");
-    flash("Opened a new page");
+    insertAtCursor(`\n${blockText}\n`);
+    flash(noticeMsg);
   };
 
   const acceptPrediction = (pred: LatexPrediction, partialWord = false) => {
@@ -1319,7 +1561,12 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
-      setFindOpen(true);
+      openFindBar(false);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+      e.preventDefault();
+      openFindBar(true);
       return;
     }
     if (e.key === "{" && ta.selectionStart === ta.selectionEnd) {
@@ -1408,10 +1655,19 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   };
 
   const handleExportHtml = () => {
+    const isBeamerExport = compiled.isBeamer && Boolean(compiled.beamerConfig);
+    const beamerVarsCss =
+      isBeamerExport && compiled.beamerConfig
+        ? `:root{${Object.entries(buildBeamerCssVars(compiled.beamerConfig.palette))
+            .map(([k, v]) => `${k}:${v};`)
+            .join("")}}`
+        : "";
     const pagesHtml = compiled.pages
       .map(
         (pg) =>
-          `<section class="latex-page" data-page="${pg.pageNumber}">${pg.html}</section>`
+          `<section class="latex-page${isBeamerExport ? " latex-beamer-page" : ""}" data-page="${
+            pg.pageNumber
+          }">${pg.html}</section>`
       )
       .join("\n");
     const docHtml = `<!doctype html>
@@ -1420,8 +1676,17 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 <meta charset="utf-8"/>
 <title>${compiled.title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</title>
 <style>
-body{background:#e8eef0;margin:0;padding:32px 16px;font-family:"Source Serif 4",Georgia,serif;color:#111827;line-height:1.65;}
-.latex-page{max-width:${paperWidthPx}px;min-height:${paperHeightPx}px;margin:0 auto 28px;padding:${compiled.pageLayout.paddingCss || "56px"};background:#ffffff;border:1px solid #d4dde0;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.08);box-sizing:border-box;line-height:${compiled.pageLayout.lineHeight || 1.65};}
+${beamerVarsCss}
+body{background:#e8eef0;margin:0;padding:32px 16px;font-family:${paperFontFamily};color:#111827;line-height:${
+      isBeamerExport ? 1.5 : 1.65
+    };}
+.latex-page{max-width:${paperWidthPx}px;min-height:${paperHeightPx}px;margin:0 auto 28px;padding:${
+      isBeamerExport ? "0" : compiled.pageLayout.paddingCss || "56px"
+    };background:#ffffff;border:1px solid #d4dde0;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.08);box-sizing:border-box;line-height:${
+      isBeamerExport ? 1.5 : compiled.pageLayout.lineHeight || 1.65
+    };display:flex;flex-direction:column;}
+.latex-beamer-page{overflow:hidden;}
+${isBeamerExport ? BEAMER_EXPORT_CSS : ""}
 .latex-tcolorbox{margin:1rem 0;border:1.5px solid #0f766e;border-radius:8px;overflow:hidden;}
 .latex-tcolorbox-head{padding:0.45rem 0.9rem;font-weight:700;color:#fff;}
 .latex-tcolorbox-body{padding:0.75rem 1rem;}
@@ -1468,7 +1733,10 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
 .latex-code-lang{font-family:monospace;font-size:0.85em;font-weight:700;color:#0f766e;text-transform:uppercase;}
 .latex-bib-item{display:flex;gap:0.5rem;margin:0.35rem 0;font-size:0.92em;}
 .latex-bib-num{font-weight:700;color:#0f766e;flex-shrink:0;}
-@media print{body{background:#fff;padding:0;}.latex-page{margin:0 auto;border:none;box-shadow:none;min-height:auto;break-after:page;page-break-after:always;}.latex-page:last-child{break-after:auto;page-break-after:auto;}}
+${isBeamerExport ? "@page{size:landscape;}" : ""}
+@media print{body{background:#fff;padding:0;}.latex-page{margin:0 auto;border:none;box-shadow:none;min-height:${
+      isBeamerExport ? `${paperHeightPx}px` : "auto"
+    };break-after:page;page-break-after:always;}.latex-page:last-child{break-after:auto;page-break-after:auto;}}
 </style>
 </head>
 <body>${pagesHtml}</body>
@@ -1493,16 +1761,39 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
     }
   };
 
+  const handleReplaceCurrent = () => {
+    if (!findQuery || isInspectingBinaryAsset || safeMatchIndex < 0 || !findResult.regex) return;
+    const match = findResult.matches[safeMatchIndex];
+    if (!match) return;
+    const matchedText = sourceText.slice(match.start, match.end);
+    const replacement = findUseRegex
+      ? matchedText.replace(
+          new RegExp(findResult.regex.source, findCaseSensitive ? "" : "i"),
+          replaceText
+        )
+      : replaceText;
+    const nextSource =
+      sourceText.slice(0, match.start) + replacement + sourceText.slice(match.end);
+    updateActiveText(nextSource);
+    const remainingCount = findResult.matches.length - 1;
+    setActiveMatchIndex(remainingCount > 0 ? Math.min(safeMatchIndex, remainingCount - 1) : 0);
+    setFindScrollNonce((n) => n + 1);
+  };
+
   const handleReplaceAll = () => {
-    if (!findQuery || isInspectingBinaryAsset) return;
-    const parts = sourceText.split(findQuery);
-    const matches = parts.length - 1;
-    if (matches === 0) {
+    if (!findQuery || isInspectingBinaryAsset || !findResult.regex) return;
+    const count = findResult.matches.length;
+    if (count === 0) {
       flash(`No matches for "${findQuery}"`);
       return;
     }
-    updateActiveText(parts.join(replaceText));
-    flash(`Replaced ${matches} occurrence${matches === 1 ? "" : "s"}`);
+    const rx = new RegExp(findResult.regex.source, findResult.regex.flags);
+    const nextSource = findUseRegex
+      ? sourceText.replace(rx, replaceText)
+      : sourceText.replace(rx, () => replaceText);
+    updateActiveText(nextSource);
+    setActiveMatchIndex(0);
+    flash(`Replaced ${count} occurrence${count === 1 ? "" : "s"}`);
   };
 
   useEffect(() => {
@@ -1590,12 +1881,24 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
   const errorCount = compiled.diagnostics.filter((d) => d.severity === "error").length;
   const warnCount = compiled.diagnostics.filter((d) => d.severity === "warning").length;
 
+  const isBeamerDoc = compiled.isBeamer && Boolean(compiled.beamerConfig);
+  const beamerCfg = compiled.beamerConfig;
   const effectivePaperSize = compiled.pageLayout.paperSizeOverride || data.paperSize;
   const isLandscape = Boolean(compiled.pageLayout.landscape);
   const baseW = effectivePaperSize === "a4" ? 710 : 732;
   const baseH = effectivePaperSize === "a4" ? 1004 : 947;
-  const paperWidthPx = isLandscape ? baseH : baseW;
-  const paperHeightPx = isLandscape ? baseW : baseH;
+  const paperWidthPx =
+    isBeamerDoc && beamerCfg
+      ? beamerCfg.aspectRatio.widthPx
+      : isLandscape
+      ? baseH
+      : baseW;
+  const paperHeightPx =
+    isBeamerDoc && beamerCfg
+      ? beamerCfg.aspectRatio.heightPx
+      : isLandscape
+      ? baseW
+      : baseH;
   const fontScaleClass =
     data.fontScale === "compact"
       ? "text-[13.5px]"
@@ -1604,11 +1907,72 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
       : "text-[15px]";
   const paperFontFamily =
     compiled.pageLayout.fontFamilyOverride ||
-    (data.theme === "modern"
+    (isBeamerDoc && beamerCfg
+      ? beamerCfg.fontFamily
+      : data.theme === "modern"
       ? '"Inter", -apple-system, BlinkMacSystemFont, sans-serif'
       : data.theme === "academic-serif"
       ? '"EB Garamond", "Source Serif 4", Georgia, serif'
       : '"Source Serif 4", Georgia, "Times New Roman", serif');
+  const beamerCssVars = useMemo(
+    () => (isBeamerDoc && beamerCfg ? buildBeamerCssVars(beamerCfg.palette) : undefined),
+    [isBeamerDoc, beamerCfg]
+  );
+
+  // Render a source slice inside the synchronized mirror with zero-metric-shift search highlights
+  const renderMirrorSlice = (sliceStart: number, sliceEnd: number, extraSuffix = "") => {
+    const sliceText = sourceText.slice(sliceStart, sliceEnd);
+    const matches = findResult.matches;
+    if (!findOpen || matches.length === 0) {
+      return (
+        <span className="text-transparent">
+          {sliceText}
+          {extraSuffix}
+        </span>
+      );
+    }
+    const nodes: React.ReactNode[] = [];
+    let cursor = sliceStart;
+    for (let idx = 0; idx < matches.length; idx++) {
+      const m = matches[idx];
+      if (m.end <= sliceStart) continue;
+      if (m.start >= sliceEnd) break;
+      const segStart = Math.max(m.start, sliceStart);
+      const segEnd = Math.min(m.end, sliceEnd);
+      if (segStart > cursor) {
+        nodes.push(
+          <span key={`p-${cursor}`} className="text-transparent">
+            {sourceText.slice(cursor, segStart)}
+          </span>
+        );
+      }
+      const isActive = idx === safeMatchIndex;
+      const attachRef = isActive && segStart === m.start;
+      nodes.push(
+        <mark
+          key={`m-${idx}-${segStart}`}
+          ref={attachRef ? activeMatchRef : undefined}
+          className={
+            isActive
+              ? "rounded-[2px] bg-[#14B8A6]/55 text-transparent shadow-[0_0_0_1px_#5EEAD4]"
+              : "rounded-[2px] bg-[#F59E0B]/35 text-transparent"
+          }
+        >
+          {sourceText.slice(segStart, segEnd)}
+        </mark>
+      );
+      cursor = segEnd;
+    }
+    if (cursor < sliceEnd || extraSuffix) {
+      nodes.push(
+        <span key={`tail-${cursor}`} className="text-transparent">
+          {sourceText.slice(cursor, sliceEnd)}
+          {extraSuffix}
+        </span>
+      );
+    }
+    return nodes;
+  };
 
   const renderProjectFileIcon = (kind: LatexProjectFileKind) => {
     switch (kind) {
@@ -1856,15 +2220,16 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
 
             <button
               type="button"
-              onClick={() => setFindOpen((v) => !v)}
+              onClick={() => (findOpen ? setFindOpen(false) : openFindBar(false))}
               title="Find & Replace (Ctrl+F)"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                 findOpen
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
               }`}
             >
-              <Replace className="h-3.5 w-3.5" />
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Find</span>
             </button>
 
             <button
@@ -2053,12 +2418,14 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                 $x$
               </button>
               <div className="mx-1 h-5 w-px bg-[#DCE5E6]" />
-              {INSERT_SNIPPETS.map((sn) => (
+              {(isBeamerDoc ? BEAMER_INSERT_SNIPPETS : INSERT_SNIPPETS).map((sn) => (
                 <button
                   key={sn.label}
                   type="button"
                   onClick={() =>
-                    sn.label === "New Page" ? handleOpenNewPage() : insertAtCursor(sn.code)
+                    sn.label === "New Page" || sn.label === "New Slide"
+                      ? handleOpenNewPage()
+                      : insertAtCursor(sn.code)
                   }
                   className="rounded-lg border border-[#DCE5E6] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#1E293B] transition hover:border-[#0F766E] hover:bg-[#F0FDFA] hover:text-[#0F766E]"
                 >
@@ -2155,31 +2522,169 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
           )}
         </div>
 
-        {/* Optional Find & Replace Bar */}
+        {/* Live Find & Replace Bar */}
         {findOpen && (
           <div className="flex flex-wrap items-center gap-2 border-t border-[#EEF3F4] bg-[#F8FAFB] px-4 py-2 text-xs">
-            <input
-              value={findQuery}
-              onChange={(e) => setFindQuery(e.target.value)}
-              placeholder="Find in LaTeX source..."
-              className="w-48 rounded-lg border border-[#CBD9DC] bg-white px-2.5 py-1 text-xs outline-none focus:border-[#0F766E]"
-            />
-            <input
-              value={replaceText}
-              onChange={(e) => setReplaceText(e.target.value)}
-              placeholder="Replace with..."
-              className="w-48 rounded-lg border border-[#CBD9DC] bg-white px-2.5 py-1 text-xs outline-none focus:border-[#0F766E]"
-            />
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+              <input
+                ref={findInputRef}
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    stepFindMatch(e.shiftKey ? -1 : 1);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    focusActiveMatchInEditor(true);
+                  }
+                }}
+                placeholder={`Find in ${activeProjectFile ? activeProjectFile.path : fileName}...`}
+                className="w-56 rounded-lg border border-[#CBD9DC] bg-white py-1 pr-6 pl-8 text-xs text-[#0F172A] outline-none focus:border-[#0F766E]"
+              />
+              {findQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFindQuery("");
+                    findInputRef.current?.focus();
+                  }}
+                  title="Clear search"
+                  className="absolute right-1.5 rounded p-0.5 text-[#94A3B8] hover:text-[#0F172A]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Search mode toggles: Match Case, Whole Word, Regex */}
+            <div className="flex items-center gap-0.5 rounded-lg border border-[#DCE5E6] bg-white p-0.5">
+              <button
+                type="button"
+                onClick={() => setFindCaseSensitive((v) => !v)}
+                title="Match Case"
+                className={`rounded px-1.5 py-0.5 font-mono-code text-[10.5px] font-bold transition ${
+                  findCaseSensitive
+                    ? "bg-[#0F766E] text-white"
+                    : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                }`}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                onClick={() => setFindWholeWord((v) => !v)}
+                title="Match Whole Word"
+                className={`rounded px-1.5 py-0.5 font-mono-code text-[10.5px] font-bold transition ${
+                  findWholeWord
+                    ? "bg-[#0F766E] text-white"
+                    : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                }`}
+              >
+                \b
+              </button>
+              <button
+                type="button"
+                onClick={() => setFindUseRegex((v) => !v)}
+                title="Use Regular Expression"
+                className={`rounded px-1.5 py-0.5 font-mono-code text-[10.5px] font-bold transition ${
+                  findUseRegex
+                    ? "bg-[#0F766E] text-white"
+                    : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                }`}
+              >
+                .*
+              </button>
+            </div>
+
+            {/* Match Counter + Previous / Next Navigation */}
+            <div className="flex items-center gap-1">
+              <span
+                className={`min-w-[68px] text-center font-mono-code text-[11px] font-semibold ${
+                  findResult.error
+                    ? "text-[#DC2626]"
+                    : findQuery && findResult.matches.length === 0
+                    ? "text-[#B45309]"
+                    : "text-[#475569]"
+                }`}
+              >
+                {findResult.error
+                  ? findResult.error
+                  : !findQuery
+                  ? "0 / 0"
+                  : findResult.matches.length === 0
+                  ? "No results"
+                  : `${safeMatchIndex + 1} / ${findResult.matches.length}`}
+              </span>
+              <button
+                type="button"
+                disabled={findResult.matches.length === 0}
+                onClick={() => stepFindMatch(-1)}
+                title="Previous match (Shift+Enter)"
+                className="rounded-md border border-[#DCE5E6] bg-white p-1 text-[#334155] transition hover:border-[#0F766E] hover:text-[#0F766E] disabled:opacity-40"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={findResult.matches.length === 0}
+                onClick={() => stepFindMatch(1)}
+                title="Next match (Enter)"
+                className="rounded-md border border-[#DCE5E6] bg-white p-1 text-[#334155] transition hover:border-[#0F766E] hover:text-[#0F766E] disabled:opacity-40"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="mx-0.5 h-5 w-px bg-[#DCE5E6]" />
+
+            <div className="relative flex items-center">
+              <Replace className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+              <input
+                ref={replaceInputRef}
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    handleReplaceAll();
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleReplaceCurrent();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    focusActiveMatchInEditor(true);
+                  }
+                }}
+                placeholder="Replace with..."
+                className="w-44 rounded-lg border border-[#CBD9DC] bg-white py-1 pr-2.5 pl-8 text-xs text-[#0F172A] outline-none focus:border-[#0F766E]"
+              />
+            </div>
+
             <button
               type="button"
-              onClick={handleReplaceAll}
-              className="rounded-lg bg-[#0F766E] px-3 py-1 text-xs font-semibold text-white hover:bg-[#115E59]"
+              disabled={findResult.matches.length === 0 || isInspectingBinaryAsset}
+              onClick={handleReplaceCurrent}
+              title="Replace current match (Enter)"
+              className="rounded-lg border border-[#0F766E] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F766E] transition hover:bg-[#F0FDFA] disabled:opacity-40"
             >
-              Replace All
+              Replace
             </button>
             <button
               type="button"
-              onClick={() => setFindOpen(false)}
+              disabled={findResult.matches.length === 0 || isInspectingBinaryAsset}
+              onClick={handleReplaceAll}
+              title="Replace all matches (Ctrl+Enter)"
+              className="rounded-lg bg-[#0F766E] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#115E59] disabled:opacity-40"
+            >
+              Replace All
+            </button>
+
+            <button
+              type="button"
+              onClick={() => focusActiveMatchInEditor(true)}
+              title="Close (Esc)"
               className="ml-auto rounded-md p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
             >
               <X className="h-3.5 w-3.5" />
@@ -2523,7 +3028,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                     Starter Templates
                   </div>
                   <div className="space-y-1">
-                    {LATEX_TEMPLATES.slice(0, 4).map((tpl) => (
+                    {LATEX_TEMPLATES.slice(0, 5).map((tpl) => (
                       <button
                         key={tpl.id}
                         type="button"
@@ -2810,7 +3315,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                     tabSize: 2,
                   }}
                 >
-                  <span className="text-transparent">{sourceText.slice(0, caret.start)}</span>
+                  {renderMirrorSlice(0, caret.start)}
                   <span ref={caretAnchorRef} className="inline-block w-0 align-baseline">&#8203;</span>
                   {ghostLayout.inlineText && (
                     <span className="text-[#64748B] opacity-85">{ghostLayout.inlineText}</span>
@@ -2820,7 +3325,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                       {ghostLayout.inlineBadge} ⇥ Tab
                     </span>
                   )}
-                  <span className="text-transparent">{sourceText.slice(caret.start)}{"\n"}</span>
+                  {renderMirrorSlice(caret.start, sourceText.length, "\n")}
                 </div>
 
                 <textarea
@@ -2972,19 +3477,29 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
           <div className="flex min-w-0 flex-1 flex-col bg-[#E8EEF0]">
             <div className="flex items-center justify-between border-b border-[#D4DFE2] bg-[#F5F9FA] px-3 py-1.5 text-[11px] text-[#475569]">
               <span className="font-semibold text-[#0F172A]">
-                Live Typeset Preview ({effectivePaperSize.toUpperCase()}
-                {isLandscape ? " Landscape" : ""} · {compiled.pages.length}{" "}
-                {compiled.pages.length === 1 ? "page" : "pages"})
+                {isBeamerDoc && beamerCfg ? (
+                  <>
+                    Beamer Slide Preview ({beamerCfg.aspectRatio.label}
+                    {beamerCfg.theme !== "default" ? ` · ${beamerCfg.theme}` : ""} ·{" "}
+                    {compiled.pages.length} {compiled.pages.length === 1 ? "slide" : "slides"})
+                  </>
+                ) : (
+                  <>
+                    Live Typeset Preview ({effectivePaperSize.toUpperCase()}
+                    {isLandscape ? " Landscape" : ""} · {compiled.pages.length}{" "}
+                    {compiled.pages.length === 1 ? "page" : "pages"})
+                  </>
+                )}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleOpenNewPage}
-                  title="Open a new page (\newpage)"
+                  title={isBeamerDoc ? "Add a new Beamer slide (\\begin{frame})" : "Open a new page (\\newpage)"}
                   className="inline-flex items-center gap-1 rounded-md border border-[#CBD9DC] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#0F766E] transition hover:border-[#0F766E] hover:bg-[#F0FDFA]"
                 >
                   <FilePlus2 className="h-3 w-3" />
-                  <span className="hidden sm:inline">New Page</span>
+                  <span className="hidden sm:inline">{isBeamerDoc ? "New Slide" : "New Page"}</span>
                 </button>
                 <div className="mx-0.5 h-3.5 w-px bg-[#CBD9DC]" />
                 <button
@@ -3017,17 +3532,31 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
               >
                 {compiled.pages.map((page, pageIdx) => {
                   const totalPages = compiled.pages.length;
-                  const hasCustomPageNum = page.pageNumber !== pageIdx + 1;
+                  const hasCustomPageNum = !isBeamerDoc && page.pageNumber !== pageIdx + 1;
                   return (
                     <div key={`page-${pageIdx}`} className="space-y-1.5">
-                      {totalPages > 1 && (
+                      {(totalPages > 1 || isBeamerDoc) && (
                         <div className="flex items-center justify-between px-1 text-[10.5px] font-semibold text-[#64748B]">
                           <span>
-                            Page {page.pageNumber}
-                            {hasCustomPageNum
-                              ? ` (Sheet ${pageIdx + 1} of ${totalPages})`
-                              : ` of ${totalPages}`}
+                            {isBeamerDoc ? (
+                              <>
+                                Slide {pageIdx + 1} of {totalPages}
+                                {page.slideTitle ? ` · ${page.slideTitle}` : ""}
+                              </>
+                            ) : (
+                              <>
+                                Page {page.pageNumber}
+                                {hasCustomPageNum
+                                  ? ` (Sheet ${pageIdx + 1} of ${totalPages})`
+                                  : ` of ${totalPages}`}
+                              </>
+                            )}
                           </span>
+                          {isBeamerDoc && page.slideSection && (
+                            <span className="truncate font-normal text-[#94A3B8]">
+                              {page.slideSection}
+                            </span>
+                          )}
                         </div>
                       )}
                       {page.html ? (
@@ -3035,15 +3564,18 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                           dir="ltr"
                           className={`moon-latex-paper flex flex-col select-text rounded-md border border-[#D4DDE0] bg-white shadow-lg ${fontScaleClass} ${
                             compiled.pageLayout.parskip ? "latex-parskip" : ""
-                          }`}
+                          } ${isBeamerDoc ? "moon-latex-beamer-card" : ""}`}
                           style={{
+                            ...(beamerCssVars as React.CSSProperties | undefined),
                             fontFamily: paperFontFamily,
                             minHeight: `${paperHeightPx}px`,
-                            padding: compiled.pageLayout.paddingCss || "56px",
-                            lineHeight: compiled.pageLayout.lineHeight,
+                            padding: isBeamerDoc ? "0" : compiled.pageLayout.paddingCss || "56px",
+                            lineHeight: isBeamerDoc ? undefined : compiled.pageLayout.lineHeight,
+                            backgroundColor:
+                              isBeamerDoc && beamerCfg ? beamerCfg.palette.canvasBg : undefined,
                           }}
                         >
-                          {compiled.pageLayout.header && (
+                          {!isBeamerDoc && compiled.pageLayout.header && (
                             <div className="latex-running-header">
                               <span className="text-left">{compiled.pageLayout.header.left || ""}</span>
                               <span className="text-center">{compiled.pageLayout.header.center || ""}</span>
@@ -3051,10 +3583,10 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                             </div>
                           )}
                           <div
-                            className="flex-1"
+                            className={isBeamerDoc ? "flex flex-1 flex-col" : "flex-1"}
                             dangerouslySetInnerHTML={{ __html: page.html }}
                           />
-                          {compiled.pageLayout.footer && (
+                          {!isBeamerDoc && compiled.pageLayout.footer && (
                             <div className="latex-running-footer">
                               <span className="text-left">{compiled.pageLayout.footer.left || ""}</span>
                               <span className="text-center">
@@ -3083,7 +3615,15 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
                           }}
                         >
                           <div className="text-center text-sm italic text-[#94A3B8]">
-                            {totalPages > 1 ? (
+                            {isBeamerDoc ? (
+                              <>
+                                Add{" "}
+                                <code className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono-code text-xs not-italic text-[#0F766E]">
+                                  \begin&#123;frame&#125;&#123;Slide Title&#125; ... \end&#123;frame&#125;
+                                </code>{" "}
+                                to create your first Beamer slide.
+                              </>
+                            ) : totalPages > 1 ? (
                               <>
                                 Page {page.pageNumber} — continue writing after{" "}
                                 <code className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono-code text-xs not-italic text-[#0F766E]">
@@ -3474,7 +4014,16 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
           </button>
           <span>{compiled.wordCount} {t("editor.words")}</span>
           <span>·</span>
-          <span>{compiled.pages.length} {compiled.pages.length === 1 ? "page" : "pages"}</span>
+          <span>
+            {compiled.pages.length}{" "}
+            {isBeamerDoc
+              ? compiled.pages.length === 1
+                ? "slide"
+                : "slides"
+              : compiled.pages.length === 1
+              ? "page"
+              : "pages"}
+          </span>
           <span>·</span>
           <span>{compiled.sectionCount} sections</span>
           <span>·</span>
@@ -3488,7 +4037,7 @@ pre{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:6px;o
             </span>
           )}
           <span className="hidden font-mono-code text-[10.5px] text-[#94A3B8] sm:inline">
-            Tab Autocomplete · Ctrl+B Bold · Ctrl+I Italic · Ctrl+M Math
+            Tab Autocomplete · Ctrl+F Find · Ctrl+B Bold · Ctrl+I Italic · Ctrl+M Math
           </span>
         </div>
       </div>

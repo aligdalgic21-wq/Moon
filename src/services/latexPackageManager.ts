@@ -196,6 +196,9 @@ export const BUILTIN_LATEX_PACKAGES: BuiltinPackageSpec[] = [
   { name: "appendix", caption: "Extra control of appendices", hasNativeRuntime: true, commands: ["appendix"], environments: ["appendices"] },
   { name: "titlesec", caption: "Select alternative section titles", hasNativeRuntime: true },
   { name: "xspace", ctanId: "tools", caption: "Smart space after macros", hasNativeRuntime: true, commands: ["xspace"] },
+  { name: "beamer", caption: "LaTeX presentation slides class, frames, blocks, columns & overlays", hasNativeRuntime: true, commands: ["usetheme", "usecolortheme", "usefonttheme", "setbeamertemplate", "setbeamercolor", "frametitle", "framesubtitle", "titlepage", "sectionpage", "pause", "alert", "structure", "only", "uncover", "visible", "onslide", "alt", "subtitle", "institute", "inst"], environments: ["frame", "block", "alertblock", "exampleblock", "columns", "column", "onlyenv", "uncoverenv", "visibleenv", "beamercolorbox"] },
+  { name: "beamerthememetropolis", ctanId: "beamertheme-metropolis", caption: "Modern Beamer theme with dark header & clean typography", hasNativeRuntime: true },
+  { name: "appendixnumberbeamer", caption: "Manage frame numbering in Beamer appendices", hasNativeRuntime: true },
 ];
 
 const BUILTIN_BY_LOWER = new Map<string, BuiltinPackageSpec>(

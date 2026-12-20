@@ -40,6 +40,14 @@ import {
   resolveLatexColor,
   type LatexPageLayout,
 } from "./latexPackageRuntime";
+import {
+  isOverlayHiddenInHandout,
+  parseBeamerColumnWidth,
+  parseBeamerConfig,
+  parseBeamerFrameHeader,
+  readBeamerOverlay,
+  type BeamerConfig,
+} from "./latexBeamer";
 
 export interface LatexDiagnostic {
   line: number;
@@ -58,6 +66,9 @@ export interface LatexOutlineItem {
 export interface LatexCompiledPage {
   pageNumber: number;
   html: string;
+  slideTitle?: string;
+  slideSection?: string;
+  isPlainSlide?: boolean;
 }
 
 export interface CompiledLatexResult {
@@ -74,6 +85,9 @@ export interface CompiledLatexResult {
   compileMs: number;
   pageLayout: LatexPageLayout;
   activePackages: string[];
+  documentClass: string;
+  isBeamer: boolean;
+  beamerConfig?: BeamerConfig;
 }
 
 export interface LatexCompileOptions {
@@ -1408,6 +1422,23 @@ function readBalancedBraces(src: string, openPos: number): { value: string; next
   return { value: src.slice(openPos + 1, i - 1), nextPos: i };
 }
 
+function readBalancedBrackets(src: string, openPos: number): { value: string; nextPos: number } | null {
+  if (src[openPos] !== "[") return null;
+  let depth = 1;
+  let i = openPos + 1;
+  while (i < src.length && depth > 0) {
+    if (src[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (src[i] === "[") depth++;
+    else if (src[i] === "]") depth--;
+    i++;
+  }
+  if (depth !== 0) return null;
+  return { value: src.slice(openPos + 1, i - 1), nextPos: i };
+}
+
 function isEscapedChar(line: string, index: number): boolean {
   let backslashes = 0;
   for (let k = index - 1; k >= 0 && line[k] === "\\"; k--) {
@@ -1591,7 +1622,7 @@ function analyzeLatexDiagnostics(source: string): LatexDiagnostic[] {
   const lines = source.split(/\r?\n/);
   const envStack: Array<{ name: string; line: number }> = [];
   const braceStack: number[] = [];
-  let inVerbatim = false;
+  let inVerbatimEnv: string | null = null;
 
   lines.forEach((rawLine, idx) => {
     const lineNum = idx + 1;
@@ -1604,17 +1635,25 @@ function analyzeLatexDiagnostics(source: string): LatexDiagnostic[] {
       }
     }
 
-    if (/\\begin\{(verbatim|lstlisting|minted)\}/.test(line)) {
-      inVerbatim = true;
-      envStack.push({ name: "verbatim-like", line: lineNum });
-      return;
-    }
-    if (inVerbatim) {
-      if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) {
-        inVerbatim = false;
+    if (inVerbatimEnv) {
+      const endVerbRx = new RegExp(`\\\\end\\{${inVerbatimEnv.replace("*", "\\*")}\\}`);
+      if (endVerbRx.test(line)) {
+        inVerbatimEnv = null;
         if (envStack.length > 0 && envStack[envStack.length - 1].name === "verbatim-like") {
           envStack.pop();
         }
+      }
+      return;
+    }
+
+    const startVerbM = /\\begin\{(verbatim\*?|lstlisting|minted)\}/.exec(line);
+    if (startVerbM) {
+      const env = startVerbM[1];
+      const rest = line.slice(startVerbM.index + startVerbM[0].length);
+      const endVerbRx = new RegExp(`\\\\end\\{${env.replace("*", "\\*")}\\}`);
+      if (!endVerbRx.test(rest)) {
+        inVerbatimEnv = env;
+        envStack.push({ name: "verbatim-like", line: lineNum });
       }
       return;
     }
@@ -1770,6 +1809,29 @@ function splitTopLevelAnd(authorSrc: string): string[] {
   return parts.map((p) => p.trim()).filter(Boolean);
 }
 
+interface BeamerCompiledSlide {
+  frameNumber: number;
+  noFrameNumbering: boolean;
+  isPlain: boolean;
+  vAlign: "top" | "center" | "bottom";
+  titleHtml: string;
+  subtitleHtml: string;
+  plainTitle: string;
+  sectionIdx: number;
+  sectionTitle: string;
+  subsectionTitle: string;
+  bodyHtml: string;
+  footnotesHtml: string;
+  outlineId: string;
+}
+
+interface BeamerSectionEntry {
+  index: number;
+  title: string;
+  outlineId: string;
+  subsections: Array<{ index: number; title: string }>;
+}
+
 interface CompileContext {
   outline: LatexOutlineItem[];
   pageFootnotes: PageFootnote[];
@@ -1804,8 +1866,30 @@ interface CompileContext {
   mathRuntime: MathRuntimeContext;
   pageLayout: LatexPageLayout;
   title: string;
+  shortTitle: string;
+  subtitle: string;
   author: string;
+  shortAuthor: string;
+  institute: string;
+  shortInstitute: string;
   date: string;
+  shortDate: string;
+  titleGraphic: string;
+  beamerLogo: string;
+  isBeamer: boolean;
+  beamerConfig: BeamerConfig;
+  beamerSlides: BeamerCompiledSlide[];
+  beamerSections: BeamerSectionEntry[];
+  currentSectionIdx: number;
+  currentSectionTitle: string;
+  currentSubsectionTitle: string;
+  currentFrameNumber: number;
+  inBeamerFrame: boolean;
+  inAtBeginHook: boolean;
+  atBeginSectionBody: string;
+  atBeginSectionStarred: string;
+  atBeginSubsectionBody: string;
+  findFrameLine: (rawTitle?: string) => number;
 }
 
 function recordMissingFileWarning(ctx: CompileContext, refPath: string, kindLabel: string): void {
@@ -2300,12 +2384,16 @@ export function compileLatexDocument(
   }
 
   const rawLines = source.split(/\r?\n/);
-  // Pre-scan section line numbers from raw source so outline jumps land on exact source lines
+  // Pre-scan section & frame line numbers from raw source so outline jumps land on exact source lines
   const sectionLineMap: Array<{ title: string; line: number }> = [];
+  const frameLineMap: number[] = [];
   rawLines.forEach((ln, idx) => {
-    const m = /\\(section|subsection|subsubsection)\*?\{([^}]*)\}/.exec(ln);
+    const m = /\\(section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]*)\}/.exec(ln);
     if (m) {
       sectionLineMap.push({ title: m[2].trim(), line: idx + 1 });
+    }
+    if (/\\begin\{frame\}|\\frame(?:\s*<[^>]*>)?(?:\s*\[[^\]]*\])?\s*\{/.test(ln)) {
+      frameLineMap.push(idx + 1);
     }
   });
 
@@ -2446,6 +2534,7 @@ export function compileLatexDocument(
   body = expandMacros(body, allMacros);
 
   const pageLayout = extractPackagePageLayout(effectivePreamble, loadedPackages, customColors);
+  const beamerConfig = parseBeamerConfig(effectivePreamble, clean, customColors);
   const graphicsPaths = extractGraphicsPaths(clean);
   const mathRuntime: MathRuntimeContext = {
     customOperators,
@@ -2454,26 +2543,80 @@ export function compileLatexDocument(
     hasPhysics: Boolean(loadedPackages["physics"]),
   };
 
-  const extractAllMeta = (cmd: string): string[] => {
-    const results: string[] = [];
-    const rx = new RegExp(`\\\\${cmd}(?![a-zA-Z])\\s*(?:\\[[^\\]]*\\])?\\s*\\{`, "g");
+  const extractAllMetaWithShort = (cmd: string): Array<{ value: string; short: string }> => {
+    const results: Array<{ value: string; short: string }> = [];
+    const rx = new RegExp(`\\\\${cmd}(?![a-zA-Z])`, "g");
     let m: RegExpExecArray | null;
     while ((m = rx.exec(clean)) !== null) {
       // Skip macro definitions like \renewcommand{\title}{...} or \newcommand\title{...}
       const before = clean.slice(Math.max(0, m.index - 40), m.index);
       if (/\\(?:re|provide)?(?:new)?command\*?\s*\{?\s*$/.test(before)) continue;
-      const grp = readBalancedBraces(clean, m.index + m[0].length - 1);
-      if (grp) {
-        results.push(expandMacros(grp.value.trim(), allMacros));
-        rx.lastIndex = grp.nextPos;
+      let cur = m.index + m[0].length;
+      while (cur < clean.length && /\s/.test(clean[cur])) cur++;
+      let shortVal = "";
+      if (clean[cur] === "[") {
+        const br = readBalancedBrackets(clean, cur);
+        if (br) {
+          shortVal = expandMacros(br.value.trim(), allMacros);
+          cur = br.nextPos;
+          while (cur < clean.length && /\s/.test(clean[cur])) cur++;
+        }
+      }
+      if (clean[cur] === "{") {
+        const grp = readBalancedBraces(clean, cur);
+        if (grp) {
+          results.push({
+            value: expandMacros(grp.value.trim(), allMacros),
+            short: shortVal,
+          });
+          rx.lastIndex = grp.nextPos;
+        }
       }
     }
     return results;
   };
-  const extractMeta = (cmd: string): string | null => {
-    const all = extractAllMeta(cmd);
+  const extractMetaEntry = (cmd: string): { value: string; short: string } | null => {
+    const all = extractAllMetaWithShort(cmd);
     return all.length > 0 ? all[all.length - 1] : null;
   };
+
+  // Extract Beamer \AtBeginSection[starred]{body} and \AtBeginSubsection[starred]{body} from preamble
+  const extractAtBeginHook = (
+    hookName: "AtBeginSection" | "AtBeginSubsection"
+  ): { main: string; starred: string } => {
+    let main = "";
+    let starred = "";
+    const rx = new RegExp(`\\\\${hookName}(?![a-zA-Z])`, "g");
+    let hm: RegExpExecArray | null;
+    while ((hm = rx.exec(effectivePreamble)) !== null) {
+      let cur = hm.index + hm[0].length;
+      while (cur < effectivePreamble.length && /\s/.test(effectivePreamble[cur])) cur++;
+      let st = "";
+      if (effectivePreamble[cur] === "[") {
+        const br = readBalancedBrackets(effectivePreamble, cur);
+        if (br) {
+          st = br.value.trim();
+          cur = br.nextPos;
+          while (cur < effectivePreamble.length && /\s/.test(effectivePreamble[cur])) cur++;
+        }
+      }
+      if (effectivePreamble[cur] === "{") {
+        const grp = readBalancedBraces(effectivePreamble, cur);
+        if (grp) {
+          main = expandMacros(grp.value.trim(), allMacros);
+          starred = expandMacros(st, allMacros);
+          rx.lastIndex = grp.nextPos;
+        }
+      }
+    }
+    return { main, starred };
+  };
+  const atBeginSec = beamerConfig.isBeamer
+    ? extractAtBeginHook("AtBeginSection")
+    : { main: "", starred: "" };
+  const atBeginSubsec = beamerConfig.isBeamer
+    ? extractAtBeginHook("AtBeginSubsection")
+    : { main: "", starred: "" };
 
   const todayStr = new Date().toLocaleDateString(undefined, {
     year: "numeric",
@@ -2481,12 +2624,43 @@ export function compileLatexDocument(
     day: "numeric",
   });
 
-  const title = extractMeta("title") ?? "";
-  const allAuthors = extractAllMeta("author").filter(Boolean);
-  const author = allAuthors.join(" \\and ");
-  const dateRaw = extractMeta("date");
+  const titleEntry = extractMetaEntry("title");
+  const title = titleEntry?.value ?? "";
+  const shortTitle = titleEntry?.short || title;
+  const subtitleEntry = extractMetaEntry("subtitle");
+  const subtitle = subtitleEntry?.value ?? "";
+  const authorEntries = extractAllMetaWithShort("author").filter((a) => a.value);
+  const author = authorEntries.map((a) => a.value).join(" \\and ");
+  const shortAuthor =
+    authorEntries
+      .map((a) => a.short || a.value)
+      .filter(Boolean)
+      .join(", ") || "";
+  const instEntries = extractAllMetaWithShort("institute").filter((a) => a.value);
+  const institute = instEntries.map((a) => a.value).join(" \\and ");
+  const shortInstitute =
+    instEntries
+      .map((a) => a.short || a.value)
+      .filter(Boolean)
+      .join(", ") || "";
+  const dateEntry = extractMetaEntry("date");
   // \date{} intentionally suppresses the date; only a missing \date falls back to \today
-  const date = dateRaw === null ? todayStr : dateRaw.replace(/\\today\b/g, todayStr);
+  const date =
+    dateEntry === null ? todayStr : dateEntry.value.replace(/\\today\b/g, todayStr);
+  const shortDate =
+    dateEntry === null
+      ? todayStr
+      : (dateEntry.short || dateEntry.value).replace(/\\today\b/g, todayStr);
+  const titleGraphic = extractMetaEntry("titlegraphic")?.value ?? "";
+  const beamerLogo = extractMetaEntry("logo")?.value ?? "";
+
+  let frameLineCursor = 0;
+  const findFrameLine = (): number => {
+    if (frameLineCursor < frameLineMap.length) {
+      return frameLineMap[frameLineCursor++];
+    }
+    return 1;
+  };
 
   const ctx: CompileContext = {
     outline: [],
@@ -2522,8 +2696,30 @@ export function compileLatexDocument(
     mathRuntime,
     pageLayout,
     title,
+    shortTitle,
+    subtitle,
     author,
+    shortAuthor,
+    institute,
+    shortInstitute,
     date,
+    shortDate,
+    titleGraphic,
+    beamerLogo,
+    isBeamer: beamerConfig.isBeamer,
+    beamerConfig,
+    beamerSlides: [],
+    beamerSections: [],
+    currentSectionIdx: 0,
+    currentSectionTitle: "",
+    currentSubsectionTitle: "",
+    currentFrameNumber: 0,
+    inBeamerFrame: false,
+    inAtBeginHook: false,
+    atBeginSectionBody: atBeginSec.main,
+    atBeginSectionStarred: atBeginSec.starred,
+    atBeginSubsectionBody: atBeginSubsec.main,
+    findFrameLine,
   };
 
   if (beginDocIdx >= 0) {
@@ -2590,73 +2786,258 @@ export function compileLatexDocument(
   // Render body blocks
   let html = renderBlocks(body, ctx, findSectionLine);
 
-  // Append footnotes for the final page if any exist
-  if (ctx.pageFootnotes.length > 0) {
+  // Append footnotes for the final page if any exist (non-Beamer; Beamer flushes per frame)
+  if (!ctx.isBeamer && ctx.pageFootnotes.length > 0) {
     html += renderFootnotesBlock(ctx.pageFootnotes);
     ctx.pageFootnotes = [];
   }
 
-  // Resolve \tableofcontents placeholder after outline is complete
-  if (html.includes("<!--MOON_TOC-->")) {
-    const tocItems = ctx.outline
-      .map(
-        (item) =>
-          `<div class="latex-toc-row latex-toc-l${item.level}"><span class="latex-toc-num">${escapeHtml(
-            item.number
-          )}</span><span>${escapeHtml(item.title)}</span></div>`
-      )
-      .join("");
-    const tocHtml = `<nav class="latex-toc"><div class="latex-toc-title">${escapeHtml(
-      ctx.pageLayout.locale.contents
-    )}</div>${
-      tocItems || `<div class="latex-muted">No numbered sections yet.</div>`
-    }</nav>`;
-    html = html.replace("<!--MOON_TOC-->", tocHtml);
-  }
+  const resolveRefsAndTokens = (inputHtml: string, totalFramesCount: number): string => {
+    let resolvedHtml = inputHtml.replace(
+      /<!--MOON_BEAMER_TOTAL_FRAMES-->/g,
+      String(totalFramesCount)
+    );
 
-  // Resolve forward \ref{} / \eqref{} / \cref{} / \Cref{} / \autoref{} / \nameref{} references
-  html = html.replace(
-    /<span data-latex-ref="([^"]+)" data-eq="(0|1|cref|Cref|autoref|nameref)"><\/span>/g,
-    (_, key: string, mode: string) => {
-      const resolved = ctx.labels.get(key) || "??";
-      if (mode === "1") {
-        return `<span class="latex-ref">(${escapeHtml(resolved)})</span>`;
+    // Resolve \tableofcontents placeholders (supports multiple occurrences & Beamer [currentsection])
+    resolvedHtml = resolvedHtml.replace(
+      /<!--MOON_TOC(?::([^>]*))?-->/g,
+      (_, spec?: string) => {
+        if (ctx.isBeamer) {
+          const parts = (spec || "").split(":");
+          const mode = parts[0] || "all";
+          const activeSecIdx = parts[1] ? Number.parseInt(parts[1], 10) : 0;
+          const hideSubs = parts.includes("hidesubs");
+          const hideOtherSubs = parts.includes("hideothersubs");
+          if (ctx.beamerSections.length === 0) {
+            return `<div class="latex-beamer-toc"><div class="latex-muted">Add <code>\\section{...}</code> commands to populate the outline.</div></div>`;
+          }
+          const rows = ctx.beamerSections
+            .map((sec) => {
+              const dimmed =
+                mode === "currentsection" && activeSecIdx > 0 && sec.index !== activeSecIdx;
+              const subsHtml =
+                !hideSubs &&
+                sec.subsections.length > 0 &&
+                (!hideOtherSubs || !dimmed)
+                  ? sec.subsections
+                      .map(
+                        (sub) =>
+                          `<div class="latex-beamer-toc-sub${dimmed ? " dimmed" : ""}">${escapeHtml(
+                            `${sec.index}.${sub.index}`
+                          )} ${escapeHtml(sub.title)}</div>`
+                      )
+                      .join("")
+                  : "";
+              return `<div class="latex-beamer-toc-item${dimmed ? " dimmed" : ""}"><span class="latex-beamer-toc-badge">${sec.index}</span><span>${escapeHtml(
+                sec.title
+              )}</span></div>${subsHtml}`;
+            })
+            .join("");
+          return `<nav class="latex-beamer-toc">${rows}</nav>`;
+        }
+
+        const tocItems = ctx.outline
+          .map(
+            (item) =>
+              `<div class="latex-toc-row latex-toc-l${item.level}"><span class="latex-toc-num">${escapeHtml(
+                item.number
+              )}</span><span>${escapeHtml(item.title)}</span></div>`
+          )
+          .join("");
+        return `<nav class="latex-toc"><div class="latex-toc-title">${escapeHtml(
+          ctx.pageLayout.locale.contents
+        )}</div>${
+          tocItems || `<div class="latex-muted">No numbered sections yet.</div>`
+        }</nav>`;
       }
-      if (mode === "nameref") {
-        const titleTxt = ctx.labelTitles.get(key) || resolved;
-        return `<span class="latex-ref">${escapeHtml(titleTxt)}</span>`;
+    );
+
+    // Resolve forward \ref{} / \eqref{} / \cref{} / \Cref{} / \autoref{} / \nameref{} references
+    resolvedHtml = resolvedHtml.replace(
+      /<span data-latex-ref="([^"]+)" data-eq="(0|1|cref|Cref|autoref|nameref)"><\/span>/g,
+      (_, key: string, mode: string) => {
+        const resolved = ctx.labels.get(key) || "??";
+        if (mode === "1") {
+          return `<span class="latex-ref">(${escapeHtml(resolved)})</span>`;
+        }
+        if (mode === "nameref") {
+          const titleTxt = ctx.labelTitles.get(key) || resolved;
+          return `<span class="latex-ref">${escapeHtml(titleTxt)}</span>`;
+        }
+        if (mode === "cref" || mode === "Cref" || mode === "autoref") {
+          const kind = ctx.labelKinds.get(key) || "";
+          const cap = mode !== "cref";
+          const kindMap: Record<string, [string, string]> = {
+            equation: ["eq.", "Eq."],
+            section: ["section", "Section"],
+            figure: ["fig.", "Figure"],
+            table: ["table", "Table"],
+            theorem: ["theorem", "Theorem"],
+            lemma: ["lemma", "Lemma"],
+            proposition: ["proposition", "Proposition"],
+            corollary: ["corollary", "Corollary"],
+            definition: ["definition", "Definition"],
+            algorithm: ["algorithm", "Algorithm"],
+            frame: ["slide", "Slide"],
+          };
+          const pair = kindMap[kind];
+          const prefix = pair ? (cap ? pair[1] : pair[0]) : "";
+          const val = kind === "equation" ? `(${resolved})` : resolved;
+          return `<span class="latex-ref">${prefix ? `${escapeHtml(prefix)} ` : ""}${escapeHtml(val)}</span>`;
+        }
+        return `<span class="latex-ref">${escapeHtml(resolved)}</span>`;
       }
-      if (mode === "cref" || mode === "Cref" || mode === "autoref") {
-        const kind = ctx.labelKinds.get(key) || "";
-        const cap = mode !== "cref";
-        const kindMap: Record<string, [string, string]> = {
-          equation: ["eq.", "Eq."],
-          section: ["section", "Section"],
-          figure: ["fig.", "Figure"],
-          table: ["table", "Table"],
-          theorem: ["theorem", "Theorem"],
-          lemma: ["lemma", "Lemma"],
-          proposition: ["proposition", "Proposition"],
-          corollary: ["corollary", "Corollary"],
-          definition: ["definition", "Definition"],
-          algorithm: ["algorithm", "Algorithm"],
-        };
-        const pair = kindMap[kind];
-        const prefix = pair ? (cap ? pair[1] : pair[0]) : "";
-        const val = kind === "equation" ? `(${resolved})` : resolved;
-        return `<span class="latex-ref">${prefix ? `${escapeHtml(prefix)} ` : ""}${escapeHtml(val)}</span>`;
+    );
+
+    return resolvedHtml;
+  };
+
+  let pages: LatexCompiledPage[];
+  let joinedHtml: string;
+
+  if (ctx.isBeamer) {
+    const totalNumberedFrames = Math.max(1, ctx.currentFrameNumber);
+    const cfg = ctx.beamerConfig;
+    const styleCls = `beamer-style-${cfg.palette.layoutStyle}`;
+    const shortAuthorHtml = ctx.shortAuthor
+      ? renderInline(stripThanks(ctx.shortAuthor).replace(/\\inst\{[^}]*\}/g, ""), ctx)
+      : "";
+    const shortInstHtml = ctx.shortInstitute
+      ? renderInline(stripThanks(ctx.shortInstitute).replace(/\\inst\{[^}]*\}/g, ""), ctx)
+      : "";
+    const footLeft =
+      shortAuthorHtml && shortInstHtml
+        ? `${shortAuthorHtml} (${shortInstHtml})`
+        : shortAuthorHtml || shortInstHtml;
+    const footCenter = ctx.shortTitle ? renderInline(stripThanks(ctx.shortTitle), ctx) : "";
+    const footDate = ctx.shortDate ? renderInline(stripThanks(ctx.shortDate), ctx) : "";
+    const logoHtml = ctx.beamerLogo
+      ? `<div class="latex-beamer-logo">${renderInline(ctx.beamerLogo, ctx)}</div>`
+      : "";
+
+    const renderedSectionAnchors = new Set<number>();
+
+    const assembleBeamerSlideHtml = (slide: BeamerCompiledSlide): string => {
+      let secAnchorHtml = "";
+      if (slide.sectionIdx > 0 && !renderedSectionAnchors.has(slide.sectionIdx)) {
+        const secEntry = ctx.beamerSections.find((s) => s.index === slide.sectionIdx);
+        if (secEntry?.outlineId) {
+          renderedSectionAnchors.add(slide.sectionIdx);
+          secAnchorHtml = `<span id="${escapeHtml(secEntry.outlineId)}" class="sr-only"></span>`;
+        }
       }
-      return `<span class="latex-ref">${escapeHtml(resolved)}</span>`;
+      const headlineHtml =
+        !slide.isPlain && cfg.showHeadline && ctx.beamerSections.length > 0
+          ? `<div class="latex-beamer-headline">${ctx.beamerSections
+              .map(
+                (sec) =>
+                  `<span class="latex-beamer-headline-sec${
+                    sec.index === slide.sectionIdx ? " active" : ""
+                  }"><span class="latex-beamer-headline-dot"></span>${escapeHtml(sec.title)}</span>`
+              )
+              .join("")}</div>`
+          : "";
+
+      const headerHtml =
+        slide.titleHtml || slide.subtitleHtml
+          ? `<header class="latex-beamer-header">${
+              slide.titleHtml
+                ? `<h2 class="latex-beamer-frametitle">${slide.titleHtml}</h2>`
+                : ""
+            }${
+              slide.subtitleHtml
+                ? `<div class="latex-beamer-framesubtitle">${slide.subtitleHtml}</div>`
+                : ""
+            }</header>`
+          : "";
+
+      const pct = Math.min(
+        100,
+        Math.max(4, Math.round((Math.max(1, slide.frameNumber) / totalNumberedFrames) * 100))
+      );
+      const progressHtml =
+        !slide.isPlain && cfg.showProgressBar && (slide.titleHtml || slide.frameNumber > 1)
+          ? `<div class="latex-beamer-progress"><div class="latex-beamer-progress-bar" style="width:${pct}%"></div></div>`
+          : "";
+
+      const numBadge = slide.noFrameNumbering
+        ? ""
+        : `${slide.frameNumber} / ${totalNumberedFrames}`;
+
+      let footlineHtml = "";
+      if (!slide.isPlain && cfg.showFootline) {
+        if (cfg.minimalFootline) {
+          footlineHtml = `<footer class="latex-beamer-footline minimal"><span class="latex-beamer-foot-left">${footCenter}</span><span class="latex-beamer-foot-right">${escapeHtml(
+            numBadge
+          )}</span></footer>`;
+        } else {
+          const rightPart = [footDate, numBadge].filter(Boolean).join(" · ");
+          footlineHtml = `<footer class="latex-beamer-footline"><span class="latex-beamer-foot-left">${footLeft}</span><span class="latex-beamer-foot-center">${footCenter}</span><span class="latex-beamer-foot-right">${rightPart}</span></footer>`;
+        }
+      }
+
+      const bodyResolved = resolveRefsAndTokens(slide.bodyHtml, totalNumberedFrames);
+      const fnResolved = slide.footnotesHtml
+        ? resolveRefsAndTokens(slide.footnotesHtml, totalNumberedFrames)
+        : "";
+
+      return `<div id="${escapeHtml(slide.outlineId)}" class="latex-beamer-slide ${styleCls}">${secAnchorHtml}${headlineHtml}${headerHtml}${progressHtml}<div class="latex-beamer-body valign-${slide.vAlign}">${bodyResolved}${fnResolved}</div>${
+        slide.isPlain ? "" : logoHtml
+      }${footlineHtml}</div>`;
+    };
+
+    const builtPages: LatexCompiledPage[] = [];
+    // Walk output stream so frames and any stray loose content stay in exact document order
+    const slideTokenRx = /<!--MOON_BEAMER_SLIDE:(\d+)-->/g;
+    let lastPos = 0;
+    let sm: RegExpExecArray | null;
+    while ((sm = slideTokenRx.exec(html)) !== null) {
+      const beforeLoose = html.slice(lastPos, sm.index).replace(/<!--MOON_PAGE_BREAK-->/g, "").trim();
+      if (beforeLoose) {
+        const looseHtml = resolveRefsAndTokens(beforeLoose, totalNumberedFrames);
+        builtPages.push({
+          pageNumber: builtPages.length + 1,
+          html: `<div class="latex-beamer-slide ${styleCls}"><div class="latex-beamer-body valign-center">${looseHtml}</div></div>`,
+        });
+      }
+      const sIdx = Number.parseInt(sm[1], 10);
+      const slide = ctx.beamerSlides[sIdx];
+      if (slide) {
+        builtPages.push({
+          pageNumber: slide.frameNumber || builtPages.length + 1,
+          html: assembleBeamerSlideHtml(slide),
+          slideTitle: slide.plainTitle || undefined,
+          slideSection: slide.sectionTitle || undefined,
+          isPlainSlide: slide.isPlain,
+        });
+      }
+      lastPos = sm.index + sm[0].length;
     }
-  );
+    const trailingLoose = html.slice(lastPos).replace(/<!--MOON_PAGE_BREAK-->/g, "").trim();
+    if (trailingLoose) {
+      const looseHtml = resolveRefsAndTokens(trailingLoose, totalNumberedFrames);
+      builtPages.push({
+        pageNumber: builtPages.length + 1,
+        html: `<div class="latex-beamer-slide ${styleCls}"><div class="latex-beamer-body valign-center">${looseHtml}</div></div>`,
+      });
+    }
 
-  // Split compiled output into discrete pages on \newpage / \clearpage / \pagebreak
-  const rawPageChunks = html.split("<!--MOON_PAGE_BREAK-->");
-  const pages: LatexCompiledPage[] = rawPageChunks.map((chunk, idx) => ({
-    pageNumber: ctx.pageNumbers[idx] ?? idx + 1,
-    html: chunk.trim(),
-  }));
-  const joinedHtml = pages.map((p) => p.html).join("\n");
+    if (builtPages.length === 0) {
+      pages = [{ pageNumber: 1, html: "" }];
+    } else {
+      pages = builtPages;
+    }
+    joinedHtml = pages.map((p) => p.html).join("\n");
+  } else {
+    html = resolveRefsAndTokens(html, 1);
+    // Split compiled output into discrete pages on \newpage / \clearpage / \pagebreak
+    const rawPageChunks = html.split("<!--MOON_PAGE_BREAK-->");
+    pages = rawPageChunks.map((chunk, idx) => ({
+      pageNumber: ctx.pageNumbers[idx] ?? idx + 1,
+      html: chunk.trim(),
+    }));
+    joinedHtml = pages.map((p) => p.html).join("\n");
+  }
 
   const plainWords = body
     .replace(/\\(setcounter|addtocounter|stepcounter|refstepcounter|newcounter)\{[^}]*\}(?:\{[^}]*\})?/g, " ")
@@ -2681,10 +3062,13 @@ export function compileLatexDocument(
     diagnostics,
     wordCount: plainWords,
     equationCount: ctx.totalEquations,
-    sectionCount: ctx.outline.length,
+    sectionCount: ctx.isBeamer ? ctx.beamerSections.length : ctx.outline.length,
     compileMs,
     pageLayout,
     activePackages,
+    documentClass: beamerConfig.documentClass || "article",
+    isBeamer: beamerConfig.isBeamer,
+    beamerConfig: beamerConfig.isBeamer ? beamerConfig : undefined,
   };
 }
 
@@ -2768,14 +3152,27 @@ function renderBlocks(
           continue;
         }
 
-        // Ignore preamble/meta/package configuration directives if written in body
+        // Ignore preamble/meta/package/beamer configuration directives if written in body
         if (
           cmd === "documentclass" ||
           cmd === "usepackage" ||
           cmd === "RequirePackage" ||
           cmd === "title" ||
+          cmd === "subtitle" ||
           cmd === "author" ||
+          cmd === "institute" ||
           cmd === "date" ||
+          cmd === "titlegraphic" ||
+          cmd === "logo" ||
+          cmd === "usetheme" ||
+          cmd === "usecolortheme" ||
+          cmd === "usefonttheme" ||
+          cmd === "useinnertheme" ||
+          cmd === "useoutertheme" ||
+          cmd === "setbeamercovered" ||
+          cmd === "AtBeginSection" ||
+          cmd === "AtBeginSubsection" ||
+          cmd === "AtBeginPart" ||
           cmd === "pagestyle" ||
           cmd === "thispagestyle" ||
           cmd === "bibliographystyle" ||
@@ -2802,13 +3199,221 @@ function renderBlocks(
           let cursor = afterCmd;
           while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
           if (src[cursor] === "[") {
-            const cb = src.indexOf("]", cursor);
-            if (cb > 0) cursor = cb + 1;
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
             while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
           }
           const grp = readBalancedBraces(src, cursor);
           pos = grp ? grp.nextPos : afterCmd;
           continue;
+        }
+
+        // Two-argument Beamer template/color/font configuration commands
+        if (
+          cmd === "setbeamertemplate" ||
+          cmd === "setbeamercolor" ||
+          cmd === "setbeamerfont" ||
+          cmd === "addtobeamertemplate"
+        ) {
+          let cursor = afterCmd;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const g1 = readBalancedBraces(src, cursor);
+          if (g1) {
+            cursor = g1.nextPos;
+            while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            if (src[cursor] === "[") {
+              const br = readBalancedBrackets(src, cursor);
+              if (br) cursor = br.nextPos;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+            if (src[cursor] === "[") {
+              const br2 = readBalancedBrackets(src, cursor);
+              if (br2) cursor = br2.nextPos;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+            const g2 = readBalancedBraces(src, cursor);
+            if (g2) {
+              cursor = g2.nextPos;
+              if (cmd === "addtobeamertemplate") {
+                while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+                const g3 = readBalancedBraces(src, cursor);
+                if (g3) cursor = g3.nextPos;
+              }
+            }
+            pos = cursor;
+            continue;
+          }
+        }
+
+        // Beamer zero-arg transitions, navigation suppression & speaker notes
+        if (
+          cmd === "beamertemplatenavigationsymbolsempty" ||
+          cmd === "transfade" ||
+          cmd === "transdissolve" ||
+          cmd === "transwipe" ||
+          cmd === "transboxin" ||
+          cmd === "transboxout" ||
+          cmd === "transsplitverticalin" ||
+          cmd === "transsplithorizontalin" ||
+          cmd === "transblindshorizontal" ||
+          cmd === "transblindsvertical" ||
+          cmd === "transglitter" ||
+          cmd === "transduration" ||
+          cmd === "vfill" ||
+          cmd === "hfill"
+        ) {
+          let cursor = afterCmd;
+          const ov = readBeamerOverlay(src, cursor);
+          if (ov) cursor = ov.nextPos;
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          if (cmd === "transduration") {
+            const g = readBalancedBraces(src, cursor);
+            if (g) cursor = g.nextPos;
+          }
+          pos = cursor;
+          continue;
+        }
+
+        if (cmd === "mode") {
+          let cursor = afterCmd;
+          if (starred) {
+            pos = cursor;
+            continue;
+          }
+          const ov = readBeamerOverlay(src, cursor);
+          const modeSpec = (ov?.spec || "").toLowerCase();
+          if (ov) cursor = ov.nextPos;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            const skipMode = modeSpec === "article" || modeSpec === "handout:0" || modeSpec === "0";
+            if (!skipMode && grp.value.trim()) {
+              out.push(renderBlocks(grp.value, ctx, findSectionLine));
+            }
+            pos = grp.nextPos;
+            continue;
+          }
+          pos = cursor;
+          continue;
+        }
+
+        if (cmd === "pause") {
+          let cursor = afterCmd;
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          pos = cursor;
+          continue;
+        }
+
+        if (cmd === "note") {
+          let cursor = afterCmd;
+          while (cursor < src.length && (src[cursor] === " " || src[cursor] === "\t")) cursor++;
+          const ov = readBeamerOverlay(src, cursor);
+          if (ov) cursor = ov.nextPos;
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          const ov2 = readBeamerOverlay(src, cursor);
+          if (ov2) cursor = ov2.nextPos;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          pos = grp ? grp.nextPos : afterCmd;
+          continue;
+        }
+
+        // Beamer \frame<overlay>[opts]{body} macro form
+        if (cmd === "frame" && ctx.isBeamer) {
+          let cursor = afterCmd;
+          let syntheticHeader = "";
+          for (let pass = 0; pass < 3; pass++) {
+            while (cursor < src.length && (src[cursor] === " " || src[cursor] === "\t")) cursor++;
+            const ov = readBeamerOverlay(src, cursor);
+            if (ov) {
+              syntheticHeader += `<${ov.spec}>`;
+              cursor = ov.nextPos;
+              continue;
+            }
+            if (src[cursor] === "[") {
+              const br = readBalancedBrackets(src, cursor);
+              if (br) {
+                syntheticHeader += `[${br.value}]`;
+                cursor = br.nextPos;
+                continue;
+              }
+            }
+            break;
+          }
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            flushParagraph();
+            out.push(renderBeamerFrame(`${syntheticHeader}\n${grp.value}`, ctx, findSectionLine));
+            pos = grp.nextPos;
+            continue;
+          }
+        }
+
+        // Beamer block-level overlay commands: \only<...>{...}, \uncover<...>{...}, \visible<...>{...}, \invisible<...>{...}, \onslide<...>{...}, \alt<...>{A}{B}, \temporal<...>{a}{b}{c}, \action<...>{...}
+        if (
+          !paragraphBuf.trim() &&
+          (cmd === "only" ||
+            cmd === "uncover" ||
+            cmd === "visible" ||
+            cmd === "invisible" ||
+            cmd === "onslide" ||
+            cmd === "alt" ||
+            cmd === "temporal" ||
+            cmd === "action")
+        ) {
+          let cursor = afterCmd;
+          if (cmd === "onslide" && (src[cursor] === "+" || src[cursor] === "*")) cursor++;
+          const ov = readBeamerOverlay(src, cursor);
+          const ovSpec = ov?.spec || "";
+          if (ov) cursor = ov.nextPos;
+          while (cursor < src.length && (src[cursor] === " " || src[cursor] === "\t")) cursor++;
+          if (src[cursor] === "{") {
+            const g1 = readBalancedBraces(src, cursor);
+            if (g1) {
+              let endCursor = g1.nextPos;
+              let chosen = g1.value;
+              let hidden = false;
+              if (cmd === "only" && isOverlayHiddenInHandout(ovSpec)) {
+                hidden = true;
+              } else if (cmd === "invisible" && !isOverlayHiddenInHandout(ovSpec)) {
+                hidden = true;
+              } else if (cmd === "alt") {
+                let c2 = g1.nextPos;
+                while (c2 < src.length && /\s/.test(src[c2])) c2++;
+                const g2 = readBalancedBraces(src, c2);
+                if (g2) endCursor = g2.nextPos;
+                if (isOverlayHiddenInHandout(ovSpec) && g2) chosen = g2.value;
+              } else if (cmd === "temporal") {
+                let c2 = g1.nextPos;
+                while (c2 < src.length && /\s/.test(src[c2])) c2++;
+                const g2 = readBalancedBraces(src, c2);
+                let c3 = g2 ? g2.nextPos : c2;
+                while (c3 < src.length && /\s/.test(src[c3])) c3++;
+                const g3 = readBalancedBraces(src, c3);
+                if (g2) chosen = g2.value;
+                if (g3) endCursor = g3.nextPos;
+                else if (g2) endCursor = g2.nextPos;
+              }
+              if (!hidden && chosen.trim()) {
+                out.push(renderBlocks(chosen, ctx, findSectionLine));
+              }
+              pos = endCursor;
+              continue;
+            }
+          } else if (cmd === "onslide") {
+            pos = cursor;
+            continue;
+          }
         }
 
         if (cmd === "moonmissingfile") {
@@ -3155,8 +3760,57 @@ function renderBlocks(
           }
         }
 
+        if (cmd === "titlepage") {
+          flushParagraph();
+          out.push(renderBeamerTitlePageHtml(ctx));
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "sectionpage") {
+          flushParagraph();
+          const secLabel = ctx.currentSectionIdx > 0 ? `Section ${ctx.currentSectionIdx}` : "Section";
+          const secTitle = ctx.currentSectionTitle || ctx.title || "Section";
+          out.push(
+            `<div class="latex-beamer-sectionpage"><div class="latex-beamer-sectionpage-num">${escapeHtml(
+              secLabel
+            )}</div><div class="latex-beamer-sectionpage-title">${renderInline(
+              secTitle,
+              ctx
+            )}</div></div>`
+          );
+          pos = afterCmd;
+          continue;
+        }
+
+        if (cmd === "subsectionpage") {
+          flushParagraph();
+          const subLabel = ctx.currentSectionTitle || "Subsection";
+          const subTitle = ctx.currentSubsectionTitle || "Subsection";
+          out.push(
+            `<div class="latex-beamer-sectionpage"><div class="latex-beamer-sectionpage-num">${renderInline(
+              subLabel,
+              ctx
+            )}</div><div class="latex-beamer-sectionpage-title">${renderInline(
+              subTitle,
+              ctx
+            )}</div></div>`
+          );
+          pos = afterCmd;
+          continue;
+        }
+
         if (cmd === "maketitle") {
           flushParagraph();
+          if (ctx.isBeamer) {
+            if (ctx.inBeamerFrame) {
+              out.push(renderBeamerTitlePageHtml(ctx));
+            } else {
+              out.push(renderBeamerFrame("[plain]\n\\titlepage", ctx, findSectionLine));
+            }
+            pos = afterCmd;
+            continue;
+          }
           ctx.inTitleBlock = true;
           const titleHtml = ctx.title
             ? `<h1 class="latex-doc-title">${renderInline(ctx.title, ctx)}</h1>`
@@ -3177,8 +3831,27 @@ function renderBlocks(
 
         if (cmd === "tableofcontents") {
           flushParagraph();
-          out.push("<!--MOON_TOC-->");
-          pos = afterCmd;
+          let cursor = afterCmd;
+          while (cursor < src.length && (src[cursor] === " " || src[cursor] === "\t")) cursor++;
+          let tocSpec = "all";
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) {
+              const lowerOpt = br.value.toLowerCase();
+              const parts: string[] = [];
+              if (lowerOpt.includes("currentsection")) {
+                parts.push("currentsection", String(ctx.currentSectionIdx));
+              } else {
+                parts.push("all", "0");
+              }
+              if (lowerOpt.includes("hideallsubsections")) parts.push("hidesubs");
+              else if (lowerOpt.includes("hideothersubsections")) parts.push("hideothersubs");
+              tocSpec = parts.join(":");
+              cursor = br.nextPos;
+            }
+          }
+          out.push(`<!--MOON_TOC:${tocSpec}-->`);
+          pos = cursor;
           continue;
         }
 
@@ -3222,10 +3895,19 @@ function renderBlocks(
           continue;
         }
 
-        // Sections
+        // Sections (supports optional [Short Title] and Beamer section navigation + \AtBeginSection hooks)
         if (cmd === "section" || cmd === "subsection" || cmd === "subsubsection" || cmd === "paragraph") {
           let cursor = afterCmd;
           while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          let shortOptTitle = "";
+          if (cmd !== "paragraph" && src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) {
+              shortOptTitle = br.value.trim();
+              cursor = br.nextPos;
+              while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+            }
+          }
           const grp = readBalancedBraces(src, cursor);
           if (grp) {
             flushParagraph();
@@ -3235,6 +3917,9 @@ function renderBlocks(
             } else {
               let num = "";
               const level: 1 | 2 | 3 = cmd === "section" ? 1 : cmd === "subsection" ? 2 : 3;
+              const cleanPlainTitle = (shortOptTitle || rawTitle)
+                .replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1")
+                .trim();
               if (!starred) {
                 if (level === 1) {
                   ctx.sec1++;
@@ -3268,6 +3953,42 @@ function renderBlocks(
                 ctx.labelTitles.set(lKey, rawTitle.replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1"));
                 nextP += lblMatch[0].length;
               }
+
+              if (ctx.isBeamer && !ctx.inBeamerFrame) {
+                if (level === 1) {
+                  ctx.currentSectionTitle = rawTitle;
+                  ctx.currentSubsectionTitle = "";
+                  if (!starred) {
+                    ctx.currentSectionIdx = ctx.sec1;
+                    ctx.beamerSections.push({
+                      index: ctx.sec1,
+                      title: cleanPlainTitle,
+                      outlineId: id,
+                      subsections: [],
+                    });
+                  }
+                  const hookBody = starred ? ctx.atBeginSectionStarred : ctx.atBeginSectionBody;
+                  if (hookBody && !ctx.inAtBeginHook) {
+                    ctx.inAtBeginHook = true;
+                    out.push(renderBlocks(hookBody, ctx, findSectionLine));
+                    ctx.inAtBeginHook = false;
+                  }
+                } else if (level === 2) {
+                  ctx.currentSubsectionTitle = rawTitle;
+                  if (!starred && ctx.beamerSections.length > 0) {
+                    const lastSec = ctx.beamerSections[ctx.beamerSections.length - 1];
+                    lastSec.subsections.push({ index: ctx.sec2, title: cleanPlainTitle });
+                  }
+                  if (!starred && ctx.atBeginSubsectionBody && !ctx.inAtBeginHook) {
+                    ctx.inAtBeginHook = true;
+                    out.push(renderBlocks(ctx.atBeginSubsectionBody, ctx, findSectionLine));
+                    ctx.inAtBeginHook = false;
+                  }
+                }
+                pos = nextP;
+                continue;
+              }
+
               const tag = level === 1 ? "h2" : level === 2 ? "h3" : "h4";
               out.push(
                 `<${tag} id="${id}" class="latex-h${level}">${
@@ -3332,6 +4053,165 @@ function findMatchingEnd(
   return { inner: src.slice(startPos), nextPos: src.length };
 }
 
+function renderBeamerTitlePageHtml(ctx: CompileContext): string {
+  ctx.inTitleBlock = true;
+  const titleHtml = ctx.title
+    ? `<h1 class="latex-beamer-tp-title">${renderInline(ctx.title, ctx)}</h1>`
+    : `<h1 class="latex-beamer-tp-title">Untitled Presentation</h1>`;
+  const subtitleHtml = ctx.subtitle
+    ? `<div class="latex-beamer-tp-subtitle">${renderInline(ctx.subtitle, ctx)}</div>`
+    : "";
+  const authorHtml = ctx.author
+    ? `<div class="latex-beamer-tp-author">${splitTopLevelAnd(ctx.author)
+        .map((a) => `<span class="latex-doc-author-item">${renderInline(a, ctx)}</span>`)
+        .join("")}</div>`
+    : "";
+  const instHtml = ctx.institute
+    ? `<div class="latex-beamer-tp-institute">${splitTopLevelAnd(ctx.institute)
+        .map((inst) => `<span class="latex-doc-author-item">${renderInline(inst, ctx)}</span>`)
+        .join("")}</div>`
+    : "";
+  const dateHtml = ctx.date
+    ? `<div class="latex-beamer-tp-date">${renderInline(ctx.date, ctx)}</div>`
+    : "";
+  const graphicHtml = ctx.titleGraphic
+    ? `<div class="latex-beamer-tp-graphic">${renderInline(ctx.titleGraphic, ctx)}</div>`
+    : "";
+  ctx.inTitleBlock = false;
+  return `<div class="latex-beamer-titlepage"><div class="latex-beamer-titlecard">${titleHtml}${subtitleHtml}</div>${authorHtml}${instHtml}${dateHtml}${graphicHtml}</div>`;
+}
+
+function renderBeamerFrame(
+  inner: string,
+  ctx: CompileContext,
+  findSectionLine: (rawTitle: string) => number
+): string {
+  const parsed = parseBeamerFrameHeader(inner, ctx.beamerConfig.defaultVAlign);
+  const frameNum = parsed.noFrameNumbering
+    ? ctx.currentFrameNumber
+    : ++ctx.currentFrameNumber;
+  const outlineId = `frame-${ctx.beamerSlides.length + 1}`;
+  const plainTitle = parsed.title
+    .replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (parsed.label) {
+    ctx.labels.set(parsed.label, String(frameNum));
+    ctx.labelKinds.set(parsed.label, "frame");
+    ctx.labelTitles.set(parsed.label, plainTitle || `Slide ${frameNum}`);
+  }
+
+  const line = ctx.inAtBeginHook ? 1 : ctx.findFrameLine(plainTitle);
+  const hasTitlePage = /\\titlepage\b|\\maketitle\b/.test(parsed.body);
+  const outlineLabel =
+    plainTitle || (hasTitlePage ? stripThanks(ctx.title) || "Title Slide" : `Slide ${frameNum}`);
+
+  if (!ctx.inAtBeginHook) {
+    ctx.outline.push({
+      id: outlineId,
+      level: ctx.beamerSections.length > 0 ? 2 : 1,
+      number: parsed.noFrameNumbering ? "" : `#${frameNum}`,
+      title: outlineLabel,
+      line,
+    });
+  }
+
+  const prevInFrame = ctx.inBeamerFrame;
+  const savedFootnotes = ctx.pageFootnotes;
+  ctx.inBeamerFrame = true;
+  ctx.pageFootnotes = [];
+
+  const titleHtml = parsed.title ? renderInline(parsed.title, ctx) : "";
+  const subtitleHtml = parsed.subtitle ? renderInline(parsed.subtitle, ctx) : "";
+  const bodyHtml = renderBlocks(parsed.body, ctx, findSectionLine);
+  const footnotesHtml =
+    ctx.pageFootnotes.length > 0 ? renderFootnotesBlock(ctx.pageFootnotes) : "";
+
+  ctx.inBeamerFrame = prevInFrame;
+  ctx.pageFootnotes = savedFootnotes;
+
+  const slideIdx = ctx.beamerSlides.length;
+  ctx.beamerSlides.push({
+    frameNumber: frameNum,
+    noFrameNumbering: parsed.noFrameNumbering,
+    isPlain: parsed.isPlain,
+    vAlign: parsed.vAlign,
+    titleHtml,
+    subtitleHtml,
+    plainTitle: outlineLabel,
+    sectionIdx: ctx.currentSectionIdx,
+    sectionTitle: ctx.currentSectionTitle
+      .replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1")
+      .trim(),
+    subsectionTitle: ctx.currentSubsectionTitle
+      .replace(/\\[a-zA-Z]+\{([^}]*)\}/g, "$1")
+      .trim(),
+    bodyHtml,
+    footnotesHtml,
+    outlineId,
+  });
+
+  return `<!--MOON_BEAMER_SLIDE:${slideIdx}-->`;
+}
+
+function splitTopLevelBeamerColumns(
+  body: string
+): Array<{ widthRaw: string; content: string }> {
+  const cols: Array<{ widthRaw: string; content: string }> = [];
+  let depth = 0;
+  let i = 0;
+  let activeWidth: string | null = null;
+  let activeStart = -1;
+
+  while (i < body.length) {
+    if (body.startsWith("\\begin{", i)) {
+      depth++;
+      i += 7;
+      continue;
+    }
+    if (body.startsWith("\\end{", i)) {
+      depth = Math.max(0, depth - 1);
+      i += 5;
+      continue;
+    }
+    if (depth === 0 && body[i] === "\\") {
+      const cm = /^\\column(?![a-zA-Z])/.exec(body.slice(i));
+      if (cm) {
+        if (activeStart >= 0 && activeWidth !== null) {
+          cols.push({ widthRaw: activeWidth, content: body.slice(activeStart, i).trim() });
+        }
+        let cur = i + cm[0].length;
+        while (cur < body.length && (body[cur] === " " || body[cur] === "\t")) cur++;
+        const ov = readBeamerOverlay(body, cur);
+        if (ov) {
+          cur = ov.nextPos;
+          while (cur < body.length && (body[cur] === " " || body[cur] === "\t")) cur++;
+        }
+        if (body[cur] === "[") {
+          const br = readBalancedBrackets(body, cur);
+          if (br) {
+            cur = br.nextPos;
+            while (cur < body.length && /\s/.test(body[cur])) cur++;
+          }
+        }
+        const wGrp = readBalancedBraces(body, cur);
+        if (wGrp) {
+          activeWidth = wGrp.value.trim();
+          activeStart = wGrp.nextPos;
+          i = wGrp.nextPos;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  if (activeStart >= 0 && activeWidth !== null) {
+    cols.push({ widthRaw: activeWidth, content: body.slice(activeStart).trim() });
+  }
+  return cols;
+}
+
 function renderEnvironment(
   envName: string,
   inner: string,
@@ -3341,6 +4221,207 @@ function renderEnvironment(
   // comment package: exclude content entirely
   if (envName === "comment") {
     return "";
+  }
+
+  // Beamer frame (slide) environment
+  if (envName === "frame") {
+    return renderBeamerFrame(inner, ctx, findSectionLine);
+  }
+
+  // Beamer block, alertblock, exampleblock
+  if (envName === "block" || envName === "alertblock" || envName === "exampleblock") {
+    let cursor = 0;
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    let ovSpec = "";
+    const ov1 = readBeamerOverlay(inner, cursor);
+    if (ov1) {
+      ovSpec = ov1.spec;
+      cursor = ov1.nextPos;
+      while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    }
+    if (inner[cursor] === "[") {
+      const br = readBalancedBrackets(inner, cursor);
+      if (br) {
+        cursor = br.nextPos;
+        while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+      }
+    }
+    let blockTitle = "";
+    if (inner[cursor] === "{") {
+      const tGrp = readBalancedBraces(inner, cursor);
+      if (tGrp) {
+        blockTitle = tGrp.value.trim();
+        cursor = tGrp.nextPos;
+      }
+    }
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    const ov2 = readBeamerOverlay(inner, cursor);
+    if (ov2) {
+      if (!ovSpec) ovSpec = ov2.spec;
+      cursor = ov2.nextPos;
+    }
+    if (ovSpec && isOverlayHiddenInHandout(ovSpec)) return "";
+
+    const variant =
+      envName === "alertblock"
+        ? "alert"
+        : envName === "exampleblock"
+        ? "example"
+        : "default";
+    const body = inner.slice(cursor).trim();
+    return `<div class="latex-beamer-block latex-beamer-block-${variant}">${
+      blockTitle
+        ? `<div class="latex-beamer-block-head">${renderInline(blockTitle, ctx)}</div>`
+        : ""
+    }<div class="latex-beamer-block-body">${renderBlocks(body, ctx, findSectionLine)}</div></div>`;
+  }
+
+  // Beamer columns container (supports both \begin{column}{w} and \column{w} command syntax)
+  if (envName === "columns") {
+    let cursor = 0;
+    let alignCls = "align-center";
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    const ov = readBeamerOverlay(inner, cursor);
+    if (ov) {
+      cursor = ov.nextPos;
+      while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    }
+    if (inner[cursor] === "[") {
+      const br = readBalancedBrackets(inner, cursor);
+      if (br) {
+        const opts = br.value
+          .split(",")
+          .map((o) => o.trim());
+        for (const o of opts) {
+          if (o === "T" || o === "t") alignCls = "align-top";
+          else if (o === "b") alignCls = "align-bottom";
+          else if (o === "c") alignCls = "align-center";
+        }
+        cursor = br.nextPos;
+      }
+    }
+    const body = inner.slice(cursor).trim();
+    const cmdCols = splitTopLevelBeamerColumns(body);
+    if (cmdCols.length > 0) {
+      const colHtml = cmdCols
+        .map((c) => {
+          const parsed = parseBeamerColumnWidth(c.widthRaw);
+          const flexGrow = parsed.fraction ? Math.round(parsed.fraction * 100) : 50;
+          return `<div class="latex-beamer-col" style="flex:${flexGrow} 1 0%">${renderBlocks(
+            c.content,
+            ctx,
+            findSectionLine
+          )}</div>`;
+        })
+        .join("");
+      return `<div class="latex-beamer-columns ${alignCls}">${colHtml}</div>`;
+    }
+    return `<div class="latex-beamer-columns ${alignCls}">${renderBlocks(
+      body,
+      ctx,
+      findSectionLine
+    )}</div>`;
+  }
+
+  // Beamer single column inside columns
+  if (envName === "column") {
+    let cursor = 0;
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    const ov = readBeamerOverlay(inner, cursor);
+    if (ov) {
+      cursor = ov.nextPos;
+      while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    }
+    if (inner[cursor] === "[") {
+      const br = readBalancedBrackets(inner, cursor);
+      if (br) {
+        cursor = br.nextPos;
+        while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+      }
+    }
+    let widthRaw = "";
+    if (inner[cursor] === "{") {
+      const wGrp = readBalancedBraces(inner, cursor);
+      if (wGrp) {
+        widthRaw = wGrp.value.trim();
+        cursor = wGrp.nextPos;
+      }
+    }
+    const parsed = parseBeamerColumnWidth(widthRaw);
+    const flexGrow = parsed.fraction ? Math.round(parsed.fraction * 100) : 50;
+    return `<div class="latex-beamer-col" style="flex:${flexGrow} 1 0%">${renderBlocks(
+      inner.slice(cursor).trim(),
+      ctx,
+      findSectionLine
+    )}</div>`;
+  }
+
+  // Beamer overlay & box environments
+  if (
+    envName === "onlyenv" ||
+    envName === "uncoverenv" ||
+    envName === "visibleenv" ||
+    envName === "actionenv" ||
+    envName === "altenv" ||
+    envName === "overlayarea" ||
+    envName === "overprint"
+  ) {
+    let cursor = 0;
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    const ov = readBeamerOverlay(inner, cursor);
+    if (ov) {
+      if (envName === "onlyenv" && isOverlayHiddenInHandout(ov.spec)) return "";
+      cursor = ov.nextPos;
+    }
+    if (envName === "overprint" && inner[cursor] === "[") {
+      const br = readBalancedBrackets(inner, cursor);
+      if (br) cursor = br.nextPos;
+    } else if (envName === "overlayarea") {
+      for (let k = 0; k < 2; k++) {
+        while (cursor < inner.length && /\s/.test(inner[cursor])) cursor++;
+        const g = readBalancedBraces(inner, cursor);
+        if (g) cursor = g.nextPos;
+      }
+    } else if (envName === "altenv") {
+      for (let k = 0; k < 4; k++) {
+        while (cursor < inner.length && /\s/.test(inner[cursor])) cursor++;
+        const g = readBalancedBraces(inner, cursor);
+        if (g) cursor = g.nextPos;
+      }
+    }
+    return renderBlocks(inner.slice(cursor).trim(), ctx, findSectionLine);
+  }
+
+  if (envName === "beamercolorbox" || envName === "beamerboxesrounded") {
+    let cursor = 0;
+    let extraStyle = "";
+    while (cursor < inner.length && (inner[cursor] === " " || inner[cursor] === "\t")) cursor++;
+    if (inner[cursor] === "[") {
+      const br = readBalancedBrackets(inner, cursor);
+      if (br) {
+        if (/\bcenter\b/i.test(br.value)) extraStyle += "text-align:center;";
+        else if (/\bright\b/i.test(br.value)) extraStyle += "text-align:right;";
+        cursor = br.nextPos;
+        while (cursor < inner.length && /\s/.test(inner[cursor])) cursor++;
+      }
+    }
+    let boxArg = "";
+    if (inner[cursor] === "{") {
+      const g = readBalancedBraces(inner, cursor);
+      if (g) {
+        boxArg = g.value.trim();
+        cursor = g.nextPos;
+      }
+    }
+    const body = inner.slice(cursor).trim();
+    if (envName === "beamerboxesrounded") {
+      return `<div class="latex-beamer-block latex-beamer-block-default">${
+        boxArg ? `<div class="latex-beamer-block-head">${renderInline(boxArg, ctx)}</div>` : ""
+      }<div class="latex-beamer-block-body">${renderBlocks(body, ctx, findSectionLine)}</div></div>`;
+    }
+    return `<div class="latex-beamer-colorbox"${
+      extraStyle ? ` style="${extraStyle}"` : ""
+    }>${renderBlocks(body, ctx, findSectionLine)}</div>`;
   }
 
   // Abstract
@@ -3531,17 +4612,22 @@ function renderEnvironment(
     return `<div class="latex-eq-block">${renderedRows}</div>`;
   }
 
-  // Lists: itemize, enumerate, description (with enumitem [label=..., start=...] support)
+  // Lists: itemize, enumerate, description (with enumitem [label=..., start=...] & Beamer [<+->] / nested lists support)
   if (envName === "itemize" || envName === "enumerate" || envName === "description") {
     let body = inner;
     let listStyleType = "";
     let startAttr = "";
-    const trimmed = body.trimStart();
+    let trimmed = body.trimStart();
+    const leadOv = readBeamerOverlay(trimmed, 0);
+    if (leadOv) {
+      trimmed = trimmed.slice(leadOv.nextPos).trimStart();
+      body = trimmed;
+    }
     if (trimmed.startsWith("[")) {
-      const cb = trimmed.indexOf("]");
-      if (cb > 0) {
-        const optStr = trimmed.slice(1, cb);
-        body = trimmed.slice(cb + 1);
+      const br = readBalancedBrackets(trimmed, 0);
+      if (br) {
+        const optStr = br.value;
+        body = trimmed.slice(br.nextPos);
         if (/\\alph\b/i.test(optStr)) {
           listStyleType = optStr.includes("\\Alph") ? "upper-alpha" : "lower-alpha";
         } else if (/\\roman\b/i.test(optStr)) {
@@ -3560,7 +4646,12 @@ function renderEnvironment(
         const labelHtml = it.optLabel
           ? `<strong class="latex-item-label">${renderInline(it.optLabel, ctx)}</strong> `
           : "";
-        return `<li>${labelHtml}${renderInline(it.body.trim(), ctx)}</li>`;
+        const itemBody = it.body.trim();
+        const hasBlocks = /\\begin\{|\\\[|\$\$|\n\s*\n/.test(itemBody);
+        const contentHtml = hasBlocks
+          ? renderBlocks(itemBody, ctx, findSectionLine)
+          : renderInline(itemBody, ctx);
+        return `<li>${labelHtml}${contentHtml}</li>`;
       })
       .join("");
     return `<${tag} class="${cls}"${startAttr}${styleAttr}>${liHtml}</${tag}>`;
@@ -3795,7 +4886,7 @@ function renderEnvironment(
     )}${captionHtml}</figure>`;
   }
 
-  // Theorem-like environments (built-in + custom \newtheorem from preamble or downloaded CTAN packages)
+  // Theorem-like environments (built-in + Beamer defaults + custom \newtheorem)
   const loc = ctx.pageLayout.locale;
   const thmTitles: Record<string, string> = {
     theorem: loc.theorem,
@@ -3804,19 +4895,27 @@ function renderEnvironment(
     corollary: loc.corollary,
     definition: loc.definition,
     example: loc.example,
+    examples: `${loc.example}s`,
     remark: loc.remark,
+    fact: "Fact",
+    solution: "Solution",
+    conjecture: "Conjecture",
+    assumption: "Assumption",
+    problem: "Problem",
     callout: "Note",
   };
   const customThmTitle = ctx.customTheorems.get(envName);
   const resolvedThmTitle = thmTitles[envName] || customThmTitle;
   if (resolvedThmTitle) {
     let body = inner.trim();
+    const leadOv = readBeamerOverlay(body, 0);
+    if (leadOv) body = body.slice(leadOv.nextPos).trimStart();
     let optName = "";
     if (body.startsWith("[")) {
-      const cb = body.indexOf("]");
-      if (cb > 0) {
-        optName = body.slice(1, cb).trim();
-        body = body.slice(cb + 1);
+      const br = readBalancedBrackets(body, 0);
+      if (br) {
+        optName = br.value.trim();
+        body = body.slice(br.nextPos);
       }
     }
     ctx.thmCount++;
@@ -3832,6 +4931,20 @@ function renderEnvironment(
       envName === "lemma" ||
       envName === "proposition" ||
       envName === "corollary";
+    if (ctx.isBeamer) {
+      const variant =
+        envName === "example" || envName === "examples" || envName === "solution"
+          ? "example"
+          : "default";
+      const headLabel = optName
+        ? `${resolvedThmTitle} (${optName})`
+        : `${resolvedThmTitle}`;
+      return `<div class="latex-beamer-block latex-beamer-block-${variant}"><div class="latex-beamer-block-head">${escapeHtml(
+        headLabel
+      )}</div><div class="latex-beamer-block-body${
+        italicBody ? " italic" : ""
+      }">${renderBlocks(body, ctx, findSectionLine)}</div></div>`;
+    }
     return `<div class="latex-theorem ${italicBody ? "latex-theorem-italic" : ""}"><div class="latex-theorem-head">${escapeHtml(
       resolvedThmTitle
     )} ${ctx.thmCount}${optName ? ` (${escapeHtml(optName)})` : ""}.</div><div class="latex-theorem-body">${renderBlocks(
@@ -3968,14 +5081,25 @@ function splitListItems(body: string): Array<{ optLabel?: string; body: string }
         items.push({ optLabel: curOpt, body: body.slice(curStart, i) });
       }
       let next = i + 5;
-      while (next < body.length && /\s/.test(body[next])) next++;
+      while (next < body.length && (body[next] === " " || body[next] === "\t")) next++;
       curOpt = undefined;
+      // Consume Beamer overlay spec before or after optional [label], e.g. \item<2->[Tag] or \item[Tag]<2->
+      const ovBefore = readBeamerOverlay(body, next);
+      if (ovBefore) {
+        next = ovBefore.nextPos;
+        while (next < body.length && (body[next] === " " || body[next] === "\t")) next++;
+      }
       if (body[next] === "[") {
-        const cb = body.indexOf("]", next);
-        if (cb > next) {
-          curOpt = body.slice(next + 1, cb);
-          next = cb + 1;
+        const br = readBalancedBrackets(body, next);
+        if (br) {
+          curOpt = br.value;
+          next = br.nextPos;
+          while (next < body.length && (body[next] === " " || body[next] === "\t")) next++;
         }
+      }
+      const ovAfter = readBeamerOverlay(body, next);
+      if (ovAfter) {
+        next = ovAfter.nextPos;
       }
       curStart = next;
       i = next - 1;
@@ -4191,13 +5315,15 @@ function renderInline(src: string, ctx: CompileContext): string {
 
         if (cmd === "includegraphics") {
           let cursor = after;
+          const ovImg = readBeamerOverlay(src, cursor);
+          if (ovImg) cursor = ovImg.nextPos;
           while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
           let rawOpt = "";
           if (src[cursor] === "[") {
-            const cb = src.indexOf("]", cursor);
-            if (cb > cursor) {
-              rawOpt = src.slice(cursor + 1, cb);
-              cursor = cb + 1;
+            const br = readBalancedBrackets(src, cursor);
+            if (br) {
+              rawOpt = br.value;
+              cursor = br.nextPos;
               while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
             }
           }
@@ -4207,6 +5333,172 @@ function renderInline(src: string, ctx: CompileContext): string {
             i = grpImg.nextPos;
             continue;
           }
+        }
+
+        // Beamer zero-arg metadata & frame counter insert macros
+        if (cmd === "insertframenumber") {
+          out += escapeHtml(String(ctx.currentFrameNumber || 1));
+          i = after;
+          continue;
+        }
+        if (cmd === "inserttotalframenumber") {
+          out += "<!--MOON_BEAMER_TOTAL_FRAMES-->";
+          i = after;
+          continue;
+        }
+        if (cmd === "inserttitle") {
+          out += ctx.title ? renderInline(ctx.title, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertshorttitle") {
+          out += ctx.shortTitle ? renderInline(ctx.shortTitle, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertsubtitle") {
+          out += ctx.subtitle ? renderInline(ctx.subtitle, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertauthor") {
+          out += ctx.author ? renderInline(ctx.author, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertshortauthor") {
+          out += ctx.shortAuthor ? renderInline(ctx.shortAuthor, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertinstitute") {
+          out += ctx.institute ? renderInline(ctx.institute, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertshortinstitute") {
+          out += ctx.shortInstitute ? renderInline(ctx.shortInstitute, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertdate") {
+          out += ctx.date ? renderInline(ctx.date, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertshortdate") {
+          out += ctx.shortDate ? renderInline(ctx.shortDate, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertsection" || cmd === "insertsectionhead") {
+          out += ctx.currentSectionTitle ? renderInline(ctx.currentSectionTitle, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "insertsubsection" || cmd === "insertsubsectionhead") {
+          out += ctx.currentSubsectionTitle ? renderInline(ctx.currentSubsectionTitle, ctx) : "";
+          i = after;
+          continue;
+        }
+        if (cmd === "mode") {
+          let cursor = after;
+          const ov = readBeamerOverlay(src, cursor);
+          const modeSpec = (ov?.spec || "").toLowerCase();
+          if (ov) cursor = ov.nextPos;
+          while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+          const grp = readBalancedBraces(src, cursor);
+          if (grp) {
+            const skipMode = modeSpec === "article" || modeSpec === "handout:0" || modeSpec === "0";
+            if (!skipMode && grp.value.trim()) {
+              out += renderInline(grp.value, ctx);
+            }
+            i = grp.nextPos;
+            continue;
+          }
+          i = cursor;
+          continue;
+        }
+
+        if (cmd === "pause") {
+          let cursor = after;
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          i = cursor;
+          continue;
+        }
+        if (cmd === "note") {
+          let cursor = after;
+          const ov = readBeamerOverlay(src, cursor);
+          if (ov) cursor = ov.nextPos;
+          if (src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          const ov2 = readBeamerOverlay(src, cursor);
+          if (ov2) cursor = ov2.nextPos;
+          const g = readBalancedBraces(src, cursor);
+          i = g ? g.nextPos : cursor;
+          continue;
+        }
+        if (
+          cmd === "only" ||
+          cmd === "uncover" ||
+          cmd === "visible" ||
+          cmd === "invisible" ||
+          cmd === "onslide" ||
+          cmd === "alt" ||
+          cmd === "temporal" ||
+          cmd === "action"
+        ) {
+          let cursor = after;
+          if (cmd === "onslide" && (src[cursor] === "+" || src[cursor] === "*")) cursor++;
+          const ov = readBeamerOverlay(src, cursor);
+          const ovSpec = ov?.spec || "";
+          if (ov) cursor = ov.nextPos;
+          if (src[cursor] === "{") {
+            const g1 = readBalancedBraces(src, cursor);
+            if (g1) {
+              let endPos = g1.nextPos;
+              let chosen = g1.value;
+              let hidden = false;
+              if (cmd === "only" && isOverlayHiddenInHandout(ovSpec)) hidden = true;
+              else if (cmd === "invisible" && !isOverlayHiddenInHandout(ovSpec)) hidden = true;
+              else if (cmd === "alt") {
+                const g2 = readBalancedBraces(src, g1.nextPos);
+                if (g2) endPos = g2.nextPos;
+                if (isOverlayHiddenInHandout(ovSpec) && g2) chosen = g2.value;
+              } else if (cmd === "temporal") {
+                const g2 = readBalancedBraces(src, g1.nextPos);
+                const g3 = g2 ? readBalancedBraces(src, g2.nextPos) : null;
+                if (g2) chosen = g2.value;
+                if (g3) endPos = g3.nextPos;
+                else if (g2) endPos = g2.nextPos;
+              }
+              if (!hidden) out += renderInline(chosen, ctx);
+              i = endPos;
+              continue;
+            }
+          }
+          i = cursor;
+          continue;
+        }
+        if (cmd === "color" || cmd === "vspace" || cmd === "hspace" || cmd === "phantom" || cmd === "hphantom" || cmd === "vphantom") {
+          let cursor = after;
+          const ov = readBeamerOverlay(src, cursor);
+          if (ov) cursor = ov.nextPos;
+          if (cmd === "color" && src[cursor] === "[") {
+            const br = readBalancedBrackets(src, cursor);
+            if (br) cursor = br.nextPos;
+          }
+          const g = readBalancedBraces(src, cursor);
+          if (cmd === "hspace" && g) {
+            out += `<span style="display:inline-block;width:0.8em"></span>`;
+          }
+          i = g ? g.nextPos : cursor;
+          continue;
         }
 
         if (cmd === "moonmissingfile") {
@@ -4243,9 +5535,14 @@ function renderInline(src: string, ctx: CompileContext): string {
           continue;
         }
 
-        // Single-argument (or optional-bracket + brace) formatting & package commands
+        // Single-argument (or optional-overlay/bracket + brace) formatting & package commands
         let argStart = after;
         let footnoteOptNum: number | null = null;
+        // Consume optional Beamer <overlay> on formatting commands (\textbf<2>{...}, \alert<2>{...}, etc.)
+        const inlineOv = readBeamerOverlay(src, argStart);
+        if (inlineOv) {
+          argStart = inlineOv.nextPos;
+        }
         if (cmd === "thanks" || cmd === "footnote" || cmd === "footnotetext") {
           while (argStart < src.length && /\s/.test(src[argStart])) argStart++;
         }
@@ -4579,6 +5876,50 @@ function renderInline(src: string, ctx: CompileContext): string {
               out += `<span data-latex-ref="${escapeHtml(val.trim())}" data-eq="nameref"></span>`;
               i = grp.nextPos;
               continue;
+            case "alert":
+              out += `<span class="latex-beamer-alert">${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "structure":
+              out += `<span class="latex-beamer-structure">${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "inst":
+              out += `<sup class="latex-beamer-inst">${renderInline(val, ctx)}</sup>`;
+              i = grp.nextPos;
+              continue;
+            case "beamerbutton":
+              out += `<span class="latex-beamer-btn">${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "beamergotobutton":
+              out += `<span class="latex-beamer-btn">▸ ${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "beamerskipbutton":
+              out += `<span class="latex-beamer-btn">▸▸ ${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "beamerreturnbutton":
+              out += `<span class="latex-beamer-btn">◂ ${renderInline(val, ctx)}</span>`;
+              i = grp.nextPos;
+              continue;
+            case "hyperlink":
+            case "hypertarget": {
+              let c2 = grp.nextPos;
+              const ovH = readBeamerOverlay(src, c2);
+              if (ovH) c2 = ovH.nextPos;
+              const grp2 = readBalancedBraces(src, c2);
+              if (grp2) {
+                out +=
+                  cmd === "hyperlink"
+                    ? `<span class="latex-link">${renderInline(grp2.value, ctx)}</span>`
+                    : renderInline(grp2.value, ctx);
+                i = grp2.nextPos;
+                continue;
+              }
+              break;
+            }
             case "label":
               i = grp.nextPos;
               continue;
@@ -4636,7 +5977,67 @@ function renderInline(src: string, ctx: CompileContext): string {
       i++;
       continue;
     }
-    if (src[i] === "{" || src[i] === "}") {
+    if (src[i] === "{") {
+      // Support scoped TeX switches like {\Large Title}, {\small note}, {\color{blue} text}, {\bfseries text}
+      const grp = readBalancedBraces(src, i);
+      if (grp) {
+        const innerRaw = grp.value;
+        const switchM =
+          /^\s*\\(tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|itshape|scshape|ttfamily|sffamily|rmfamily|bf|it|color)(?![a-zA-Z])/.exec(
+            innerRaw
+          );
+        if (switchM) {
+          const sw = switchM[1];
+          let rest = innerRaw.slice(switchM[0].length);
+          let style = "";
+          const sizeMap: Record<string, string> = {
+            tiny: "font-size:0.68em",
+            scriptsize: "font-size:0.75em",
+            footnotesize: "font-size:0.82em",
+            small: "font-size:0.9em",
+            normalsize: "font-size:1em",
+            large: "font-size:1.15em",
+            Large: "font-size:1.32em",
+            LARGE: "font-size:1.5em",
+            huge: "font-size:1.72em",
+            Huge: "font-size:1.95em",
+            bfseries: "font-weight:700",
+            bf: "font-weight:700",
+            itshape: "font-style:italic",
+            it: "font-style:italic",
+            scshape: "font-variant:small-caps",
+            ttfamily: 'font-family:"JetBrains Mono",ui-monospace,monospace',
+            sffamily: 'font-family:"Inter",sans-serif',
+            rmfamily: 'font-family:"Source Serif 4",Georgia,serif',
+          };
+          if (sw === "color") {
+            let cPos = 0;
+            const ovC = readBeamerOverlay(rest, cPos);
+            if (ovC) cPos = ovC.nextPos;
+            if (rest[cPos] === "[") {
+              const br = readBalancedBrackets(rest, cPos);
+              if (br) cPos = br.nextPos;
+            }
+            const colGrp = readBalancedBraces(rest, cPos);
+            if (colGrp) {
+              const resolved = sanitizeCssColor(colGrp.value, ctx.customColors);
+              if (resolved) style = `color:${resolved}`;
+              rest = rest.slice(colGrp.nextPos);
+            }
+          } else if (sizeMap[sw]) {
+            style = sizeMap[sw];
+          }
+          out += style
+            ? `<span style="${style}">${renderInline(rest.trimStart(), ctx)}</span>`
+            : renderInline(rest.trimStart(), ctx);
+          i = grp.nextPos;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (src[i] === "}") {
       i++;
       continue;
     }
@@ -4849,6 +6250,93 @@ def is_strict_quorum(n: int, r: int, w: int) -> bool:
 \\section*{Technical Skills}
 \\textbf{Languages:} Python, TypeScript, C++, Rust, \\LaTeX \\\\
 \\textbf{Domains:} Numerical Analysis, Compilers, Computer Graphics, Distributed Systems
+
+\\end{document}`,
+  },
+  {
+    id: "latex-beamer",
+    name: "Beamer Presentation",
+    category: "Slides",
+    description: "Widescreen 16:9 Beamer slide deck with themes, blocks, multi-column layout, equations, and outline.",
+    paperSize: "letter",
+    theme: "modern",
+    source: `\\documentclass[aspectratio=169, 11pt]{beamer}
+\\usetheme{Madrid}
+\\usecolortheme{default}
+
+\\title[Spectral Inference]{Adaptive Spectral Methods for High-Dimensional Inference}
+\\subtitle{Live Beamer Presentation in MoonLaTeX}
+\\author[E. Vance \\& M. Lindqvist]{Dr. Elena Vance\\inst{1} \\and Marcus Lindqvist\\inst{2}}
+\\institute[ETH / MIT]{\\inst{1}ETH Zurich \\and \\inst{2}MIT CSAIL}
+\\date{\\today}
+
+\\begin{document}
+
+\\begin{frame}[plain]
+  \\titlepage
+\\end{frame}
+
+\\begin{frame}{Outline}
+  \\tableofcontents
+\\end{frame}
+
+\\section{Motivation}
+\\begin{frame}{Why Spectral Methods?}
+  \\begin{itemize}[<+->]
+    \\item High-dimensional observations $Y \\in \\mathbb{R}^{n \\times p}$ are often corrupted by noise.
+    \\item Classical SVD scales as $\\mathcal{O}(n^3)$ — prohibitive for interactive analysis.
+    \\item \\alert{Goal:} achieve minimax-optimal accuracy at $\\mathcal{O}(n k^2)$ cost.
+  \\end{itemize}
+
+  \\begin{block}{Key Takeaway}
+    A convex variational surrogate recovers the leading $r$-dimensional subspace in closed form.
+  \\end{block}
+\\end{frame}
+
+\\section{Methodology}
+\\begin{frame}{Formulation \\& Architecture}{Two-Column Comparison}
+  \\begin{columns}[T]
+    \\begin{column}{0.52\\textwidth}
+      \\begin{block}{Regularized Objective}
+        \\[
+          \\mathcal{L}(X) = \\frac{1}{2}\\|P_\\Omega(X - Y)\\|_F^2 + \\lambda \\sum_{k=1}^{r} \\sigma_k(X)
+        \\]
+      \\end{block}
+      \\begin{exampleblock}{Convergence Rate}
+        Geometric contraction whenever step size $\\eta \\leq \\frac{1}{L}$.
+      \\end{exampleblock}
+    \\end{column}
+    \\begin{column}{0.46\\textwidth}
+      \\begin{alertblock}{Practical Bottlenecks}
+        \\begin{itemize}
+          \\item Memory bandwidth on dense matrices
+          \\item Rank selection under heavy tails
+          \\item Adaptive step-size tuning
+        \\end{itemize}
+      \\end{alertblock}
+    \\end{column}
+  \\end{columns}
+\\end{frame}
+
+\\section{Results}
+\\begin{frame}{Empirical Benchmarks}
+  \\begin{table}
+    \\centering
+    \\begin{tabular}{l|c|c|r}
+      \\hline
+      Method & Complexity & Rel. Error & Runtime \\\\
+      \\hline
+      Exact SVD & $\\mathcal{O}(n^3)$ & $1.42 \\times 10^{-3}$ & 418 ms \\\\
+      Randomized PCA & $\\mathcal{O}(n^2 k)$ & $2.15 \\times 10^{-3}$ & 64 ms \\\\
+      \\textbf{Adaptive Spectral} & $\\mathcal{O}(n k^2)$ & $\\mathbf{1.38 \\times 10^{-3}}$ & \\textbf{19 ms} \\\\
+      \\hline
+    \\end{tabular}
+  \\end{table}
+  \\pause
+  \\begin{center}
+    \\structure{Questions? Thank you for attending!}
+  \\end{center}
+\\end{frame}
 
 \\end{document}`,
   },

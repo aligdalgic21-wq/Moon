@@ -10,6 +10,7 @@ import {
   normalizeProjectPath,
   parseBibTeX,
 } from "./latexProjectFiles";
+import { BEAMER_COLOR_THEMES, BEAMER_THEMES } from "./latexBeamer";
 
 export type LatexCompletionKind =
   | "command"
@@ -58,6 +59,7 @@ export interface LatexDocumentIndex {
   hasAuthor: boolean;
   hasDate: boolean;
   hasMaketitle: boolean;
+  isBeamer: boolean;
 }
 
 interface CommandCatalogItem {
@@ -218,6 +220,16 @@ const ENVIRONMENT_SPECS: EnvSpec[] = [
   { name: "framed", detail: "Framed text block (framed)", mode: "text", priority: 70 },
   { name: "comment", detail: "Hidden comment block (comment)", mode: "text", priority: 68 },
   { name: "tabularx", detail: "Auto-width table (tabularx)", mode: "text", priority: 74 },
+  { name: "frame", detail: "Beamer presentation slide", mode: "text", priority: 90 },
+  { name: "block", detail: "Beamer titled callout block", mode: "text", priority: 84 },
+  { name: "alertblock", detail: "Beamer highlighted alert block", mode: "text", priority: 82 },
+  { name: "exampleblock", detail: "Beamer green example block", mode: "text", priority: 81 },
+  { name: "columns", detail: "Beamer multi-column slide layout", mode: "text", priority: 83 },
+  { name: "column", detail: "Beamer single slide column", mode: "text", priority: 81 },
+  { name: "onlyenv", detail: "Beamer overlay-only block", mode: "text", priority: 70 },
+  { name: "uncoverenv", detail: "Beamer uncover overlay block", mode: "text", priority: 70 },
+  { name: "visibleenv", detail: "Beamer visible overlay block", mode: "text", priority: 68 },
+  { name: "beamercolorbox", detail: "Beamer styled color box", mode: "text", priority: 72 },
   { name: "document", detail: "Main document body", mode: "preamble", priority: 100 },
   // Math-only inner environments
   { name: "pmatrix", detail: "Parenthesized matrix ( )", mode: "math", priority: 96 },
@@ -298,6 +310,35 @@ const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: "date", template: "{\\today}$0", detail: "Document date", mode: "preamble", kind: "command", priority: 94 },
   { name: "newcommand", template: "{\\$1}{$2}$0", detail: "Define custom macro", mode: "preamble", kind: "command", priority: 90 },
   { name: "renewcommand", template: "{\\$1}{$2}$0", detail: "Redefine macro", mode: "preamble", kind: "command", priority: 82 },
+
+  // Beamer presentation commands
+  { name: "usetheme", template: "{$1}$0", detail: "Beamer presentation theme", mode: "preamble", kind: "command", priority: 92 },
+  { name: "usecolortheme", template: "{$1}$0", detail: "Beamer color palette theme", mode: "preamble", kind: "command", priority: 90 },
+  { name: "usefonttheme", template: "{$1}$0", detail: "Beamer typography theme", mode: "preamble", kind: "command", priority: 82 },
+  { name: "setbeamertemplate", template: "{$1}{$2}$0", detail: "Customize Beamer template element", mode: "preamble", kind: "command", priority: 84 },
+  { name: "setbeamercolor", template: "{$1}{fg=$2, bg=$3}$0", detail: "Customize Beamer element colors", mode: "preamble", kind: "color", priority: 84 },
+  { name: "subtitle", template: "{$1}$0", detail: "Presentation subtitle", mode: "preamble", kind: "command", priority: 88 },
+  { name: "institute", template: "{$1}$0", detail: "Author institution / affiliation", mode: "preamble", kind: "command", priority: 88 },
+  { name: "titlegraphic", template: "{\\includegraphics[width=2.5cm]{$1}}$0", detail: "Logo or graphic on title slide", mode: "preamble", kind: "file", priority: 78 },
+  { name: "AtBeginSection", template: "[]{\n  \\begin{frame}{Outline}\n    \\tableofcontents[currentsection]\n  \\end{frame}\n}$0", detail: "Insert outline slide at each section", mode: "preamble", kind: "snippet", priority: 82 },
+  { name: "frametitle", template: "{$1}$0", detail: "Beamer slide heading", mode: "text", kind: "command", priority: 92 },
+  { name: "framesubtitle", template: "{$1}$0", detail: "Beamer slide subheading", mode: "text", kind: "command", priority: 85 },
+  { name: "titlepage", template: "\n$0", detail: "Render Beamer title slide", mode: "text", kind: "command", priority: 90 },
+  { name: "sectionpage", template: "\n$0", detail: "Render Beamer section divider slide", mode: "text", kind: "command", priority: 82 },
+  { name: "pause", template: "\n$0", detail: "Beamer incremental reveal pause", mode: "text", kind: "command", priority: 86 },
+  { name: "alert", template: "{$1}$0", detail: "Beamer alert highlight text", mode: "text", kind: "command", priority: 88 },
+  { name: "structure", template: "{$1}$0", detail: "Beamer theme structure accent text", mode: "text", kind: "command", priority: 84 },
+  { name: "only", template: "<$1>{$2}$0", detail: "Show only on specified overlay", mode: "text", kind: "command", priority: 82 },
+  { name: "uncover", template: "<$1>{$2}$0", detail: "Uncover on specified overlay", mode: "text", kind: "command", priority: 80 },
+  { name: "visible", template: "<$1>{$2}$0", detail: "Visible on specified overlay", mode: "text", kind: "command", priority: 78 },
+  { name: "onslide", template: "<$1>{$2}$0", detail: "Display starting on overlay", mode: "text", kind: "command", priority: 78 },
+  { name: "alt", template: "<$1>{$2}{$3}$0", detail: "Alternate text by overlay", mode: "text", kind: "command", priority: 76 },
+  { name: "column", template: "{0.5\\textwidth}\n$0", detail: "Start column inside columns", mode: "text", kind: "command", priority: 82 },
+  { name: "inst", template: "{$1}$0", detail: "Author institution superscript", mode: "any", kind: "command", priority: 78 },
+  { name: "note", template: "{$1}$0", detail: "Hidden Beamer speaker note", mode: "text", kind: "command", priority: 74 },
+  { name: "beamerbutton", template: "{$1}$0", detail: "Beamer pill action button", mode: "text", kind: "command", priority: 72 },
+  { name: "insertframenumber", template: "$0", detail: "Current Beamer slide number", mode: "text", kind: "counter", priority: 74 },
+  { name: "inserttotalframenumber", template: "$0", detail: "Total Beamer slide count", mode: "text", kind: "counter", priority: 74 },
 
   // Math constructions
   { name: "frac", template: "{$1}{$2}$0", detail: "Fraction a/b", mode: "math", kind: "math", priority: 100 },
@@ -668,6 +709,23 @@ function buildEnvironmentBodySnippet(envName: string, indent: string): {
   if (envName === "algorithm") {
     return compileSnippetTemplate(`\n${innerIndent}\\caption{$1}\n${innerIndent}\\KwIn{$2}\n${innerIndent}\\KwOut{$3}\n${innerIndent}\\Return{$4}\n${indent}\\end{algorithm}$0`);
   }
+  if (envName === "frame") {
+    return compileSnippetTemplate(`{$1}\n${innerIndent}$2\n${indent}\\end{frame}$0`);
+  }
+  if (envName === "block" || envName === "alertblock" || envName === "exampleblock") {
+    return compileSnippetTemplate(`{$1}\n${innerIndent}$2\n${indent}\\end{${envName}}$0`);
+  }
+  if (envName === "columns") {
+    return compileSnippetTemplate(
+      `[T]\n${innerIndent}\\begin{column}{0.48\\textwidth}\n${innerIndent}  $1\n${innerIndent}\\end{column}\n${innerIndent}\\begin{column}{0.48\\textwidth}\n${innerIndent}  $2\n${innerIndent}\\end{column}\n${indent}\\end{columns}$0`
+    );
+  }
+  if (envName === "column") {
+    return compileSnippetTemplate(`{0.48\\textwidth}\n${innerIndent}$1\n${indent}\\end{column}$0`);
+  }
+  if (envName === "beamercolorbox") {
+    return compileSnippetTemplate(`[sep=8pt,center]{title}\n${innerIndent}$1\n${indent}\\end{beamercolorbox}$0`);
+  }
   return compileSnippetTemplate(`\n${innerIndent}$1\n${indent}\\end{${envName}}$0`);
 }
 
@@ -820,8 +878,9 @@ export function buildLatexDocumentIndex(
     hasEndDocument: clean.includes("\\end{document}"),
     hasTitle: /\\title\{/.test(clean),
     hasAuthor: /\\author\{/.test(clean),
-    hasDate: /\\date\{/.test(clean),
-    hasMaketitle: /\\maketitle\b/.test(clean),
+    hasDate: /\\date(?:\[[^\]]*\])?\{/.test(clean),
+    hasMaketitle: /\\(?:maketitle|titlepage)\b/.test(clean),
+    isBeamer: /\\documentclass(?:\[[^\]]*\])?\{beamer\}/.test(clean),
   };
 }
 
@@ -1485,6 +1544,32 @@ export function getLatexPredictions(
     return sortAndDedupe(results);
   }
 
+  // 8b. Inside `\usetheme{<prefix>` or `\usecolortheme{<prefix>`
+  const beamerThemeM = /\\use(color)?theme(?:\[[^\]]*\])?\{([a-zA-Z]*)$/.exec(
+    ctx.currentLineBefore
+  );
+  if (beamerThemeM) {
+    const isColorTheme = Boolean(beamerThemeM[1]);
+    const prefix = beamerThemeM[2];
+    const lowerPrefix = prefix.toLowerCase();
+    const list = isColorTheme ? BEAMER_COLOR_THEMES : BEAMER_THEMES;
+    list.forEach((th, idx) => {
+      if (!th.name.toLowerCase().startsWith(lowerPrefix)) return;
+      const remaining = th.name.slice(prefix.length);
+      results.push({
+        id: `beamer-${isColorTheme ? "col" : "theme"}-${th.name}`,
+        label: th.name,
+        detail: th.detail,
+        kind: isColorTheme ? "color" : "package",
+        ghostText: `${remaining}}`,
+        cursorOffset: remaining.length + 1,
+        swallowAfter: hasTrailingBrace ? 1 : 0,
+        score: 110 - idx,
+      });
+    });
+    return sortAndDedupe(results);
+  }
+
   // 9. Inside `\textcolor{<prefix>` or `\colorbox{<prefix>`
   const colArgM = /\\(?:textcolor|colorbox)\{([a-zA-Z]*)$/.exec(ctx.currentLineBefore);
   if (colArgM) {
@@ -1616,12 +1701,14 @@ export function getLatexPredictions(
       });
     }
 
-    // Special smart `\begin` prediction (uses most-used env or equation/itemize)
+    // Special smart `\begin` prediction (uses most-used env or frame in Beamer / equation otherwise)
     if ("begin".startsWith(lowerTyped)) {
       const topEnv = ctx.inPreamble
         ? "document"
         : ctx.inMath
         ? "pmatrix"
+        : index.isBeamer && !ctx.openEnvs.includes("frame")
+        ? "frame"
         : pickTopDocumentEnv(index.envFreq);
       const body = buildEnvironmentBodySnippet(topEnv, ctx.indent);
       const prefixRest = `begin{${topEnv}}`.slice(typed.length);
@@ -1875,6 +1962,20 @@ export function getLatexPredictions(
       index.hasTitle &&
       !index.hasMaketitle
     ) {
+      if (index.isBeamer) {
+        const compiled = compileSnippetTemplate("\\begin{frame}[plain]\n  \\titlepage\n\\end{frame}$0");
+        results.push({
+          id: "next-beamer-titlepage",
+          label: "\\begin{frame}[plain] \\titlepage",
+          detail: "Insert Beamer title slide",
+          kind: "structure",
+          ghostText: compiled.text,
+          cursorOffset: compiled.cursorOffset,
+          tabStops: compiled.tabStops,
+          score: 135,
+        });
+        return results;
+      }
       results.push({
         id: "next-maketitle",
         label: "\\maketitle",
