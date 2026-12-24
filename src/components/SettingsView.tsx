@@ -43,6 +43,7 @@ import { MoonLogo } from "./MoonLogo";
 import { GithubIcon } from "./GithubIcon";
 import { LEGAL_OPERATOR, LEGAL_PATHS, type LegalPageId } from "../config/legal";
 import { useI18n } from "../i18n";
+import { useIsMobile } from "../hooks/useMobileLayout";
 
 interface SettingsViewProps {
   settings: WorkspaceSettings;
@@ -91,6 +92,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenLegal,
 }) => {
   const { t, languages } = useI18n();
+  const isMobile = useIsMobile();
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
   const [confirmClearFiles, setConfirmClearFiles] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -326,13 +328,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Page Header */}
       <div className="border-b border-[#EAE2E2] bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-7">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#F3C6C8] bg-[#FDF2F2] text-[#B81D24]">
+        <div
+          className={`mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 ${
+            isMobile ? "px-4 py-4" : "gap-4 px-6 py-7"
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-[#F3C6C8] bg-[#FDF2F2] text-[#B81D24] sm:h-11 sm:w-11">
               <Settings className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#1C1917]">
+              <h1 className="font-display text-xl font-extrabold tracking-tight text-[#1C1917] sm:text-2xl">
                 {t("settings.title")}
               </h1>
               <p className="mt-0.5 text-xs text-[#57534E]">
@@ -354,7 +360,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onResetSettings();
                 flash(t("settings.resetDone"));
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6DEDE] bg-white px-3.5 py-2 text-xs font-semibold text-[#57534E] transition hover:border-[#B81D24] hover:text-[#B81D24]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6DEDE] bg-white px-3 py-1.5 text-xs font-semibold text-[#57534E] transition hover:border-[#B81D24] hover:text-[#B81D24] sm:px-3.5 sm:py-2"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               {t("settings.resetDefaults")}
@@ -364,30 +370,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Main Layout */}
-      <div className="mx-auto grid max-w-5xl grid-cols-1 gap-6 px-6 py-8 md:grid-cols-12">
-        {/* Left Category Rail */}
+      <div
+        className={`mx-auto grid max-w-5xl grid-cols-1 md:grid-cols-12 ${
+          isMobile ? "gap-4 px-4 py-4" : "gap-6 px-6 py-8"
+        }`}
+      >
+        {/* Left Category Rail (horizontal pills on narrow viewports) */}
         <aside className="md:col-span-4 lg:col-span-3 space-y-1.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveSection(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
-                  active
-                    ? "border-[#E6DEDE] bg-white text-[#1C1917] shadow-2xs"
-                    : "border-transparent text-[#57534E] hover:bg-white/70 hover:text-[#1C1917]"
-                }`}
-              >
-                <Icon className={`h-4 w-4 shrink-0 ${active ? item.accent : "text-[#78716C]"}`} />
-                {item.label}
-              </button>
-            );
-          })}
+          <div
+            className={
+              isMobile
+                ? "no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1"
+                : "space-y-1.5"
+            }
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={
+                    isMobile
+                      ? `inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? "border-[#B81D24] bg-[#B81D24] text-white shadow-2xs"
+                            : "border-[#E6DEDE] bg-white text-[#57534E]"
+                        }`
+                      : `flex w-full items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+                          active
+                            ? "border-[#E6DEDE] bg-white text-[#1C1917] shadow-2xs"
+                            : "border-transparent text-[#57534E] hover:bg-white/70 hover:text-[#1C1917]"
+                        }`
+                  }
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isMobile
+                        ? active
+                          ? "text-white"
+                          : "text-[#78716C]"
+                        : active
+                        ? item.accent
+                        : "text-[#78716C]"
+                    }`}
+                  />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
 
-          <div className="mt-6 rounded-2xl border border-[#EAE2E2] bg-white p-4">
+          <div className={`${isMobile ? "hidden" : "mt-6"} rounded-2xl border border-[#EAE2E2] bg-white p-4`}>
             <div className="flex items-center gap-2.5">
               <MoonLogo size={26} />
               <div className="min-w-0">
@@ -993,6 +1029,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
             </section>
+          )}
+          {isMobile && (
+            <div className="mt-4 rounded-2xl border border-[#EAE2E2] bg-white p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <MoonLogo size={24} />
+                  <div className="min-w-0">
+                    <div className="font-display text-xs font-extrabold text-[#1C1917]">Moon</div>
+                    <div className="truncate text-[11px] text-[#78716C]">{LEGAL_OPERATOR.domain}</div>
+                  </div>
+                </div>
+                <a
+                  href={LEGAL_OPERATOR.githubUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#EAE2E2] bg-[#FAF8F8] px-3 py-1 text-xs font-semibold text-[#1C1917]"
+                >
+                  <GithubIcon className="h-3.5 w-3.5" />
+                  <span>GitHub</span>
+                </a>
+              </div>
+              {onOpenLegal && (
+                <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5 border-t border-[#F1EAEA] pt-3 text-xs font-medium text-[#57534E]">
+                  {(
+                    [
+                      { id: "privacy", label: t("legal.privacyFull") },
+                      { id: "terms", label: t("legal.termsFull") },
+                      { id: "legal", label: t("legal.legalFull") },
+                      { id: "licenses", label: t("legal.licenses") },
+                    ] as const
+                  ).map((item) => (
+                    <a
+                      key={item.id}
+                      href={LEGAL_PATHS[item.id]}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onOpenLegal(item.id);
+                      }}
+                      className="transition hover:text-[#B81D24] hover:underline"
+                    >
+                      {item.label}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

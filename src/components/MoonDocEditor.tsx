@@ -33,6 +33,7 @@ import {
   Underline,
   Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -72,6 +73,7 @@ import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { FontSizeControl } from "./FontSizeControl";
 import { FontFamilySelect } from "./FontFamilySelect";
 import { useI18n } from "../i18n";
+import { useIsMobile } from "../hooks/useMobileLayout";
 
 const DOC_INK_SWATCHES = [
   { name: "Charcoal", value: "#1C1917" },
@@ -344,10 +346,17 @@ export const MoonDocEditor: React.FC<MoonDocEditorProps> = ({
   onOpenManual,
 }) => {
   const { t } = useI18n();
+  const isMobile = useIsMobile();
   const [ribbonTab, setRibbonTab] = useState<DocRibbonTab>("home");
   const [zoom, setZoom] = useState(100);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => !isMobile);
   const [showComments, setShowComments] = useState(false);
+
+  useEffect(() => {
+    if (isMobile) {
+      setInspectorOpen(false);
+    }
+  }, [isMobile]);
   const [newComment, setNewComment] = useState("");
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [findText, setFindText] = useState("");
@@ -891,14 +900,14 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
       {/* Ribbon Chrome */}
       <div className="no-print border-b border-[#E6DEDE] bg-white">
         {/* Title + Tab Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2ECEC] px-4 pt-2">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2ECEC] px-3 pt-2 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <input
               value={fileName}
               onChange={(e) => onRename(e.target.value)}
-              className="w-44 rounded-lg border border-transparent bg-[#FAF8F8] px-2.5 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#1D4E89] focus:bg-white sm:w-56"
+              className="w-32 rounded-lg border border-transparent bg-[#FAF8F8] px-2 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#1D4E89] focus:bg-white sm:w-56 sm:px-2.5"
             />
-            <div className="flex items-center gap-0.5">
+            <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
               {(
                 [
                   { id: "file", label: t("ribbon.file") },
@@ -914,9 +923,9 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
                   type="button"
                   onClick={() => {
                     setRibbonTab(tab.id);
-                    if (tab.id === "design") setInspectorOpen(true);
+                    if (tab.id === "design" && !isMobile) setInspectorOpen(true);
                   }}
-                  className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 ${
                     ribbonTab === tab.id
                       ? "border-[#1D4E89] text-[#1D4E89]"
                       : "border-transparent text-[#57534E] hover:text-[#1C1917]"
@@ -928,12 +937,12 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pb-1.5">
+          <div className="flex items-center gap-1.5 pb-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setInspectorOpen((v) => !v)}
               title="Toggle Document Style Inspector"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:gap-1.5 sm:px-2.5 ${
                 inspectorOpen
                   ? "border-[#1D4E89] bg-[#EFF5FC] text-[#12345B]"
                   : "border-[#E6DEDE] bg-white text-[#57534E] hover:border-[#1D4E89] hover:text-[#1D4E89]"
@@ -942,19 +951,21 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Style</span>
             </button>
-            <button
-              type="button"
-              disabled={importingDoc}
-              onClick={() => docImportInputRef.current?.click()}
-              title="Import DOCX, ODT, PDF, Markdown, HTML, RTF, or TXT document"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#BDD4EE] bg-[#EFF5FC] px-2.5 py-1 text-xs font-semibold text-[#12345B] hover:border-[#1D4E89] hover:bg-[#E1EEFB] disabled:opacity-50"
-            >
-              <Upload className="h-3.5 w-3.5 text-[#1D4E89]" />
-              <span className="hidden sm:inline">
-                {importingDoc ? t("suite.importing") : t("common.import")}
-              </span>
-            </button>
-            {onOpenManual && (
+            {!isMobile && (
+              <button
+                type="button"
+                disabled={importingDoc}
+                onClick={() => docImportInputRef.current?.click()}
+                title="Import DOCX, ODT, PDF, Markdown, HTML, RTF, or TXT document"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#BDD4EE] bg-[#EFF5FC] px-2.5 py-1 text-xs font-semibold text-[#12345B] hover:border-[#1D4E89] hover:bg-[#E1EEFB] disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#1D4E89]" />
+                <span className="hidden sm:inline">
+                  {importingDoc ? t("suite.importing") : t("common.import")}
+                </span>
+              </button>
+            )}
+            {onOpenManual && !isMobile && (
               <button
                 type="button"
                 onClick={onOpenManual}
@@ -965,27 +976,35 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
                 <span className="hidden md:inline">{t("suite.guide")}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleExportPdf(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B81D24] hover:text-[#B81D24]"
-              title={t("editor.openInPdf")}
-            >
-              <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
-              <span className="hidden md:inline">{t("editor.openInPdf")}</span>
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={() => handleExportPdf(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B81D24] hover:text-[#B81D24]"
+                title={t("editor.openInPdf")}
+              >
+                <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
+                <span className="hidden md:inline">{t("editor.openInPdf")}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleExportPdf(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D4E89] px-3 py-1 text-xs font-semibold text-white hover:bg-[#153B68]"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#1D4E89] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#153B68] sm:gap-1.5 sm:px-3"
             >
-              <Download className="h-3.5 w-3.5" /> {t("pdf.exportPdf")}
+              <Download className="h-3.5 w-3.5" /> {isMobile ? "PDF" : t("pdf.exportPdf")}
             </button>
           </div>
         </div>
 
         {/* Active Ribbon Panel */}
-        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 text-xs">
+        <div
+          className={`flex items-center gap-1.5 px-3 py-2 text-xs sm:px-4 ${
+            isMobile
+              ? "no-scrollbar flex-nowrap overflow-x-auto [&>*]:shrink-0"
+              : "flex-wrap"
+          }`}
+        >
           {ribbonTab === "home" && (
             <>
               <button
@@ -1566,24 +1585,30 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
           </div>
         )}
 
-        <div className="flex-1 overflow-auto p-6 sm:p-10">
+        <div className={`flex-1 overflow-auto ${isMobile ? "p-3" : "p-6 sm:p-10"}`}>
           <div
-            className="mx-auto origin-top space-y-8 transition-transform"
-            style={{
-              width: pageWidthPx,
-              transform: `scale(${zoom / 100})`,
-              transformOrigin: "top center",
-            }}
+            className={`mx-auto origin-top transition-transform ${isMobile ? "w-full space-y-4" : "space-y-8"}`}
+            style={
+              isMobile
+                ? undefined
+                : {
+                    width: pageWidthPx,
+                    transform: `scale(${zoom / 100})`,
+                    transformOrigin: "top center",
+                  }
+            }
           >
             {/* Visual Horizontal Ruler */}
-            <div className="no-print mb-2 flex h-5 items-end justify-between rounded-t-md border border-[#E6DEDE] bg-white/80 px-6 text-[9px] font-mono-code text-[#8C8480]">
-              {Array.from({ length: 13 }).map((_, i) => (
-                <div key={i} className="flex flex-col items-center">
-                  <span>{i}</span>
-                  <div className="h-1.5 w-px bg-[#D4C8C8]" />
-                </div>
-              ))}
-            </div>
+            {!isMobile && (
+              <div className="no-print mb-2 flex h-5 items-end justify-between rounded-t-md border border-[#E6DEDE] bg-white/80 px-6 text-[9px] font-mono-code text-[#8C8480]">
+                {Array.from({ length: 13 }).map((_, i) => (
+                  <div key={i} className="flex flex-col items-center">
+                    <span>{i}</span>
+                    <div className="h-1.5 w-px bg-[#D4C8C8]" />
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Every Page Inherits the Exact Same Full Document Style */}
             {pages.map((pageHtml, pageIdx) => {
@@ -1607,7 +1632,9 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
 
                   <div
                     onMouseDown={() => setActivePageIndex(pageIdx)}
-                    className={`relative flex min-h-[1040px] flex-col justify-between overflow-hidden transition-shadow ${
+                    className={`relative flex flex-col justify-between overflow-hidden transition-shadow ${
+                      isMobile ? "min-h-[62vh]" : "min-h-[1040px]"
+                    } ${
                       isFocusedPage && pages.length > 1 ? "ring-2 ring-[#1D4E89]/35" : ""
                     }`}
                     style={pageSurfaceStyle}
@@ -1643,7 +1670,9 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
                         data-placeholder=""
                         onFocus={() => setActivePageIndex(pageIdx)}
                         onInput={() => emitActivePageHtml(pageIdx)}
-                        className={`moon-doc-canvas min-h-[880px] ${pagePaddingClass}`}
+                        className={`moon-doc-canvas ${
+                          isMobile ? "min-h-[54vh] px-5 py-6" : `min-h-[880px] ${pagePaddingClass}`
+                        }`}
                         style={canvasCssVars}
                       />
                     </div>
@@ -1690,11 +1719,25 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
 
         {/* Full Document Style Inspector Panel */}
         {inspectorOpen && (
-          <aside className="no-print flex w-80 shrink-0 flex-col border-l border-[#E6DEDE] bg-white text-xs">
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setInspectorOpen(false)}
+                className="no-print absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+              />
+            )}
+            <aside
+              className={
+                isMobile
+                  ? "no-print absolute inset-y-0 right-0 z-40 flex w-[86vw] max-w-[320px] flex-col border-l border-[#E6DEDE] bg-white text-xs shadow-2xl"
+                  : "no-print flex w-80 shrink-0 flex-col border-l border-[#E6DEDE] bg-white text-xs"
+              }
+            >
             <div className="flex items-center justify-between border-b border-[#EFEAEA] bg-[#FAF8F8] px-3.5 py-2.5">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#12345B]">
                 Document Style Inspector
               </span>
+              <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => {
@@ -1718,6 +1761,17 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
               >
                 <RotateCcw className="h-3 w-3" /> Reset
               </button>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen(false)}
+                  className="rounded p-1 text-[#78716C] hover:bg-white hover:text-[#1C1917]"
+                  aria-label="Close style inspector"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+              </div>
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
@@ -2183,13 +2237,37 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
               </section>
             </div>
           </aside>
+          </>
         )}
 
         {/* Review Comments Drawer */}
         {showComments && (
-          <aside className="no-print flex w-72 shrink-0 flex-col border-l border-[#E6DEDE] bg-white">
-            <div className="border-b border-[#F0EAEA] bg-[#FAF8F8] px-4 py-3 text-xs font-bold text-[#1C1917]">
-              Editorial Comments ({data.comments.length})
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setShowComments(false)}
+                className="no-print absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+              />
+            )}
+            <aside
+              className={
+                isMobile
+                  ? "no-print absolute inset-y-0 right-0 z-40 flex w-[84vw] max-w-[300px] flex-col border-l border-[#E6DEDE] bg-white shadow-2xl"
+                  : "no-print flex w-72 shrink-0 flex-col border-l border-[#E6DEDE] bg-white"
+              }
+            >
+            <div className="flex items-center justify-between border-b border-[#F0EAEA] bg-[#FAF8F8] px-4 py-3 text-xs font-bold text-[#1C1917]">
+              <span>Editorial Comments ({data.comments.length})</span>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setShowComments(false)}
+                  className="rounded p-0.5 text-[#78716C] hover:bg-white"
+                  aria-label="Close comments"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
               {data.comments.length === 0 ? (
@@ -2277,6 +2355,7 @@ footer{display:flex;justify-content:space-between;margin-top:32px;padding-top:12
               </button>
             </form>
           </aside>
+          </>
         )}
       </div>
 

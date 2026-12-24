@@ -6,6 +6,7 @@ import type {
   MoonSlideItem,
   SheetWorkbookStyle,
   SlideDeckStyle,
+  SlideElement,
   SlideLayout,
   StyleTemplate,
 } from "../types/workspace";
@@ -421,6 +422,60 @@ export const DEFAULT_SLIDE_DECK_STYLE: SlideDeckStyle = {
   borderRadius: 8,
 };
 
+const TEMPLATE_SLOT_SIGNATURES: Record<
+  Exclude<SlideLayout, "blank">,
+  Array<{
+    type: SlideElement["type"];
+    shapeKind?: SlideElement["shapeKind"];
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }>
+> = {
+  title: [
+    { type: "text", x: 8, y: 25, w: 84, h: 20 },
+    { type: "shape", shapeKind: "line", x: 8, y: 48, w: 18, h: 1.1 },
+    { type: "text", x: 8, y: 53, w: 76, h: 18 },
+  ],
+  "two-column": [
+    { type: "text", x: 7, y: 8, w: 86, h: 14 },
+    { type: "shape", shapeKind: "rounded", x: 7, y: 26, w: 41, h: 62 },
+    { type: "text", x: 10, y: 30, w: 35, h: 54 },
+    { type: "shape", shapeKind: "rounded", x: 52, y: 26, w: 41, h: 62 },
+    { type: "text", x: 55, y: 30, w: 35, h: 54 },
+  ],
+  section: [
+    { type: "text", x: 10, y: 32, w: 80, h: 19 },
+    { type: "shape", shapeKind: "line", x: 10, y: 53, w: 16, h: 1 },
+    { type: "text", x: 10, y: 58, w: 72, h: 16 },
+  ],
+  "title-content": [
+    { type: "text", x: 7, y: 9, w: 86, h: 14 },
+    { type: "shape", shapeKind: "line", x: 7, y: 24, w: 86, h: 0.45 },
+    { type: "text", x: 7, y: 28, w: 86, h: 58 },
+  ],
+};
+
+export function isLegacyTemplateSlideElement(
+  el: SlideElement,
+  layout: SlideLayout
+): boolean {
+  if (layout === "blank") return false;
+  const slots = TEMPLATE_SLOT_SIGNATURES[layout];
+  if (!slots) return false;
+  const tol = 0.2;
+  return slots.some(
+    (slot) =>
+      slot.type === el.type &&
+      (slot.shapeKind === undefined || slot.shapeKind === el.shapeKind) &&
+      Math.abs(slot.x - el.x) <= tol &&
+      Math.abs(slot.y - el.y) <= tol &&
+      Math.abs(slot.w - el.w) <= tol &&
+      Math.abs(slot.h - el.h) <= tol
+  );
+}
+
 /**
  * Creates a slide from any layout using the deck's unified style — with ZERO text.
  */
@@ -475,6 +530,8 @@ export function createSlideFromLayout(
             fontWeight: "bold",
             align: "left",
             color: s.headingColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -485,6 +542,8 @@ export function createSlideFromLayout(
             w: 18,
             h: 1.1,
             fill: s.accentColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -500,6 +559,8 @@ export function createSlideFromLayout(
             fontWeight: "normal",
             align: "left",
             color: s.mutedColor,
+            locked: true,
+            isTemplateElement: true,
           },
         ],
       };
@@ -523,6 +584,8 @@ export function createSlideFromLayout(
             fontWeight: "bold",
             align: "left",
             color: s.headingColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -536,6 +599,8 @@ export function createSlideFromLayout(
             stroke: s.surfaceBorder,
             strokeWidth: 1.5,
             borderRadius: s.borderRadius,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -551,6 +616,8 @@ export function createSlideFromLayout(
             fontWeight: "normal",
             align: "left",
             color: s.textColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -564,6 +631,8 @@ export function createSlideFromLayout(
             stroke: s.surfaceBorder,
             strokeWidth: 1.5,
             borderRadius: s.borderRadius,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -579,6 +648,8 @@ export function createSlideFromLayout(
             fontWeight: "normal",
             align: "left",
             color: s.textColor,
+            locked: true,
+            isTemplateElement: true,
           },
         ],
       };
@@ -611,6 +682,8 @@ export function createSlideFromLayout(
             fontWeight: "bold",
             align: "left",
             color: sectionTitleColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -621,6 +694,8 @@ export function createSlideFromLayout(
             w: 16,
             h: 1,
             fill: s.isDark ? s.accentColor : "#FFFFFF",
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -636,6 +711,8 @@ export function createSlideFromLayout(
             fontWeight: "normal",
             align: "left",
             color: sectionSubColor,
+            locked: true,
+            isTemplateElement: true,
           },
         ],
       };
@@ -668,6 +745,8 @@ export function createSlideFromLayout(
             fontWeight: "bold",
             align: "left",
             color: s.headingColor,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -678,6 +757,8 @@ export function createSlideFromLayout(
             w: 86,
             h: 0.45,
             fill: s.surfaceBorder,
+            locked: true,
+            isTemplateElement: true,
           },
           {
             id: uid("el"),
@@ -693,6 +774,8 @@ export function createSlideFromLayout(
             fontWeight: "normal",
             align: "left",
             color: s.textColor,
+            locked: true,
+            isTemplateElement: true,
           },
         ],
       };

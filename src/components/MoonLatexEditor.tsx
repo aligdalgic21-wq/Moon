@@ -32,6 +32,7 @@ import {
   Plus,
   RefreshCw,
   Replace,
+  Save,
   Search,
   Sigma,
   Sparkles,
@@ -98,6 +99,7 @@ import {
 } from "../utils/latexProjectFiles";
 import { exportMoonLatexToPdf, triggerFileDownload } from "../utils/pdfExport";
 import { useI18n } from "../i18n";
+import { useIsMobile, useViewportWidth } from "../hooks/useMobileLayout";
 
 export const MOON_LATEX_IMPORT_ACCEPT =
   ".tex,.latex,.bib,.txt,.zip,text/x-tex,text/plain,application/zip";
@@ -151,6 +153,7 @@ interface MoonLatexEditorProps {
   data: MoonLatexData;
   onRename: (name: string) => void;
   onChange: (data: MoonLatexData, summary?: string) => void;
+  onSaveNow?: () => void;
   onOpenInMoonPdf: (pdfBytes: Uint8Array, suggestedName: string) => void;
   onOpenManual?: () => void;
 }
@@ -288,13 +291,22 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   data,
   onRename,
   onChange,
+  onSaveNow,
   onOpenInMoonPdf,
   onOpenManual,
 }) => {
   const { t } = useI18n();
+  const isMobile = useIsMobile();
+  const viewportWidth = useViewportWidth();
   const [ribbonTab, setRibbonTab] = useState<LatexRibbonTab>("insert");
-  const [viewMode, setViewMode] = useState<LatexViewMode>("split");
-  const [sidebarTab, setSidebarTab] = useState<LatexSidebarTab | null>("files");
+  const [viewMode, setViewMode] = useState<LatexViewMode>(() => (isMobile ? "code" : "split"));
+  const [sidebarTab, setSidebarTab] = useState<LatexSidebarTab | null>(() =>
+    isMobile ? null : "files"
+  );
+  const [compileNonce, setCompileNonce] = useState(0);
+  const [isSaving, setIsSaving] = useState(false);
+  const [savedPulse, setSavedPulse] = useState(false);
+  const [uploadingAssets, setUploadingAssets] = useState(false);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const [newFileOpen, setNewFileOpen] = useState(false);
@@ -355,12 +367,24 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const tabStopsRef = useRef<number[]>([]);
   const dataRef = useRef<MoonLatexData>(data);
   dataRef.current = data;
+  const onSaveNowRef = useRef(onSaveNow);
+  onSaveNowRef.current = onSaveNow;
+  const savePulseTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    if (isMobile && viewMode === "split") {
+      setViewMode("code");
+    }
+  }, [isMobile, viewMode]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (savePulseTimerRef.current !== null) {
+        window.clearTimeout(savePulseTimerRef.current);
+      }
     };
   }, []);
 
@@ -423,8 +447,23 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       setAssetUrls({});
       return;
     }
+    const validKeys = new Set<string>();
+    for (const f of projectFiles) {
+      validKeys.add(f.id);
+      if (f.blobKey) validKeys.add(f.blobKey);
+    }
     void hydrateLatexProjectAssets(projectFiles).then((urls) => {
-      if (active) setAssetUrls(urls);
+      if (!active) return;
+      setAssetUrls((prev) => {
+        const merged: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (validKeys.has(k) && v) merged[k] = v;
+        }
+        for (const [k, v] of Object.entries(urls)) {
+          if (v) merged[k] = v;
+        }
+        return merged;
+      });
     });
     return () => {
       active = false;
@@ -546,7 +585,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
 
   const compiled = useMemo(
     () => compileLatexDocument(mainSource, loadedPackages, { projectFiles, assetUrls }),
-    [mainSource, loadedPackages, projectFiles, assetUrls]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mainSource, loadedPackages, projectFiles, assetUrls, compileNonce]
   );
   const lineCount = useMemo(() => sourceText.split(/\r?\n/).length, [sourceText]);
   const docIndex = useMemo(
@@ -742,7 +782,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   }, [findOpen, safeMatchIndex, findScrollNonce, viewMode]);
 
   const openFindBar = (focusReplace = false) => {
-    if (viewMode === "preview") setViewMode("split");
+    if (viewMode === "preview") setViewMode(isMobile ? "code" : "split");
     if (isInspectingBinaryAsset) setActiveFileId(null);
     const ta = textareaRef.current;
     if (ta && !isInspectingBinaryAsset) {
@@ -767,7 +807,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
   const stepFindMatch = (delta: 1 | -1) => {
     const total = findResult.matches.length;
     if (total === 0) return;
-    if (viewMode === "preview") setViewMode("split");
+    if (viewMode === "preview") setViewMode(isMobile ? "code" : "split");
     setActiveMatchIndex((prev) => {
       const clamped = Math.max(0, Math.min(prev, total - 1));
       return (clamped + delta + total) % total;
@@ -783,7 +823,7 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     }
     const match = findResult.matches[safeMatchIndex];
     if (!match) return;
-    if (viewMode === "preview") setViewMode("split");
+    if (viewMode === "preview") setViewMode(isMobile ? "code" : "split");
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
@@ -807,9 +847,57 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     hasMatches: findResult.matches.length > 0,
   };
 
-  // Global Ctrl+F / Ctrl+H / F3 shortcuts inside MoonLaTeX
+  const handleSaveProject = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const current = dataRef.current;
+      const currentFiles = current.files ?? [];
+      if (currentFiles.length > 0) {
+        const hydrated = await hydrateLatexProjectAssets(currentFiles);
+        if (!mountedRef.current) return;
+        if (Object.keys(hydrated).length > 0) {
+          setAssetUrls((prev) => ({ ...prev, ...hydrated }));
+        }
+      }
+      if (!mountedRef.current) return;
+      const words = (current.source || "")
+        .replace(/\\(setcounter|addtocounter|stepcounter|refstepcounter|newcounter)\{[^}]*\}(?:\{[^}]*\})?/g, " ")
+        .replace(/\\[a-zA-Z]+\*?/g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+      const attachedCount = currentFiles.length;
+      const filesPart =
+        attachedCount > 0 ? ` · ${attachedCount} ${attachedCount === 1 ? "file" : "files"}` : "";
+      onChange(current, `${words} words${filesPart} · LaTeX`);
+      onSaveNowRef.current?.();
+      setCompileNonce((n) => n + 1);
+      setSavedPulse(true);
+      if (savePulseTimerRef.current !== null) {
+        window.clearTimeout(savePulseTimerRef.current);
+      }
+      savePulseTimerRef.current = window.setTimeout(() => {
+        savePulseTimerRef.current = null;
+        if (mountedRef.current) setSavedPulse(false);
+      }, 2000);
+      flash("Saved project & updated preview");
+    } finally {
+      if (mountedRef.current) setIsSaving(false);
+    }
+  };
+
+  const handleSaveProjectRef = useRef(handleSaveProject);
+  handleSaveProjectRef.current = handleSaveProject;
+
+  // Global Ctrl+S / Ctrl+F / Ctrl+H / F3 shortcuts inside MoonLaTeX
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleSaveProjectRef.current();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         findShortcutsRef.current.openFindBar(false);
@@ -927,7 +1015,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     setDismissedKey(null);
     setCaret({ start: 0, end: 0 });
     setCursorLine(1);
-    if (viewMode === "preview") setViewMode("split");
+    if (viewMode === "preview") setViewMode(isMobile ? "code" : "split");
+    if (isMobile) setSidebarTab(null);
   };
 
   const updateActiveText = (nextVal: string) => {
@@ -1027,40 +1116,29 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const ta = isMainActive ? textareaRef.current : null;
     const origCaret = ta ? ta.selectionStart ?? baseSrc.length : -1;
 
+    let delta = 0;
     if (requiredPackage) {
       const withPkg = ensureUsePackageInSource(baseSrc, requiredPackage);
-      const delta = withPkg.length - baseSrc.length;
+      delta = withPkg.length - baseSrc.length;
       baseSrc = withPkg;
-      if (ta && origCaret >= 0) {
-        const insertPos = Math.min(baseSrc.length, origCaret + delta);
-        const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
-        const safePos =
-          endDocIdx >= 0 && insertPos > endDocIdx ? endDocIdx : insertPos;
-        const nextSrc = baseSrc.slice(0, safePos) + snippet + baseSrc.slice(safePos);
-        const nextCaret = safePos + snippet.length;
-        tabStopsRef.current = [];
-        setDismissedKey(null);
-        updateData({
-          source: nextSrc,
-          ...(opts?.overrideFiles ? { files: opts.overrideFiles } : {}),
-        });
-        setCaret({ start: nextCaret, end: nextCaret });
-        setCursorLine(nextSrc.slice(0, nextCaret).split(/\r?\n/).length);
-        requestAnimationFrame(() => {
-          ta.focus();
-          ta.setSelectionRange(nextCaret, nextCaret);
-        });
-        flash(`Inserted ${file.path} into document`);
-        return;
-      }
     }
 
-    let insertPos = baseSrc.length;
+    const beginDocMatch = /\\begin\{document\}/.exec(baseSrc);
+    const minBodyPos = beginDocMatch ? beginDocMatch.index + beginDocMatch[0].length : 0;
+    const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
+
+    let insertPos: number;
     if (ta && origCaret >= 0) {
-      const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
-      insertPos = endDocIdx >= 0 && origCaret > endDocIdx ? endDocIdx : origCaret;
+      const shifted = Math.min(baseSrc.length, origCaret + delta);
+      if (beginDocMatch && shifted < minBodyPos) {
+        // Caret was in the preamble (e.g. default pos 0): place inside document body so it actually renders
+        insertPos = endDocIdx >= minBodyPos ? endDocIdx : minBodyPos;
+      } else if (endDocIdx >= 0 && shifted > endDocIdx) {
+        insertPos = endDocIdx;
+      } else {
+        insertPos = shifted;
+      }
     } else {
-      const endDocIdx = baseSrc.lastIndexOf("\\end{document}");
       insertPos = endDocIdx >= 0 ? endDocIdx : baseSrc.length;
     }
 
@@ -1073,6 +1151,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
       source: nextSrc,
       ...(opts?.overrideFiles ? { files: opts.overrideFiles } : {}),
     });
+    onSaveNowRef.current?.();
+    setCompileNonce((n) => n + 1);
     setCaret({ start: nextCaret, end: nextCaret });
     setCursorLine(nextSrc.slice(0, nextCaret).split(/\r?\n/).length);
     requestAnimationFrame(() => {
@@ -1092,81 +1172,92 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
-    const workingList: MoonLatexProjectFile[] = [...(dataRef.current.files ?? [])];
-    const newlyAdded: MoonLatexProjectFile[] = [];
+    setUploadingAssets(true);
+    try {
+      const workingList: MoonLatexProjectFile[] = [...(dataRef.current.files ?? [])];
+      const newlyAdded: MoonLatexProjectFile[] = [];
 
-    for (const file of incoming) {
-      try {
-        const prefix =
-          options?.folderPrefix ??
-          (inferProjectFileKind(file.name, file.type) === "image" ? "images" : "");
-        const created = await createProjectFileFromBrowserFile(file, workingList, prefix);
-        workingList.push(created);
-        newlyAdded.push(created);
-      } catch {
-        // skip unreadable individual file
+      for (const file of incoming) {
+        try {
+          const prefix =
+            options?.folderPrefix ??
+            (inferProjectFileKind(file.name, file.type) === "image" ? "images" : "");
+          const created = await createProjectFileFromBrowserFile(file, workingList, prefix);
+          workingList.push(created);
+          newlyAdded.push(created);
+        } catch {
+          // skip unreadable individual file
+        }
       }
-    }
 
-    if (!mountedRef.current) {
-      cleanupProjectFileBlobs(newlyAdded);
-      return;
-    }
+      if (!mountedRef.current) {
+        cleanupProjectFileBlobs(newlyAdded);
+        return;
+      }
 
-    if (newlyAdded.length === 0) {
-      flash("Could not attach the selected file(s).");
-      return;
-    }
+      if (newlyAdded.length === 0) {
+        flash("Could not attach the selected file(s).");
+        return;
+      }
 
-    // Immediately hydrate URLs for newly added images/PDFs so live preview updates right away
-    const hydrated = await hydrateLatexProjectAssets(newlyAdded);
-    if (!mountedRef.current) {
-      cleanupProjectFileBlobs(newlyAdded);
-      return;
-    }
-    if (Object.keys(hydrated).length > 0) {
-      setAssetUrls((prev) => ({ ...prev, ...hydrated }));
-    }
+      // Immediately hydrate URLs for newly added images/PDFs so live preview updates right away
+      const hydrated = await hydrateLatexProjectAssets(newlyAdded);
+      if (!mountedRef.current) {
+        cleanupProjectFileBlobs(newlyAdded);
+        return;
+      }
+      if (Object.keys(hydrated).length > 0) {
+        setAssetUrls((prev) => ({ ...prev, ...hydrated }));
+      }
 
-    // Merge against latest project files so concurrent edits aren't overwritten
-    const latestFiles = [...(dataRef.current.files ?? [])];
-    const finalAdded: MoonLatexProjectFile[] = [];
-    for (const item of newlyAdded) {
-      const uniquePath = makeUniqueProjectPath(item.path, latestFiles);
-      const mergedItem = uniquePath === item.path ? item : { ...item, path: uniquePath };
-      latestFiles.push(mergedItem);
-      finalAdded.push(mergedItem);
-    }
+      // Merge against latest project files so concurrent edits aren't overwritten
+      const latestFiles = [...(dataRef.current.files ?? [])];
+      const finalAdded: MoonLatexProjectFile[] = [];
+      for (const item of newlyAdded) {
+        const uniquePath = makeUniqueProjectPath(item.path, latestFiles);
+        const mergedItem = uniquePath === item.path ? item : { ...item, path: uniquePath };
+        latestFiles.push(mergedItem);
+        finalAdded.push(mergedItem);
+      }
 
-    setSidebarTab("files");
+      if (!isMobile) {
+        setSidebarTab("files");
+      }
 
-    if (
-      options?.autoInsertImages &&
-      finalAdded.length === 1 &&
-      (finalAdded[0].kind === "image" || finalAdded[0].kind === "pdf")
-    ) {
-      insertProjectFileIntoMain(finalAdded[0], { overrideFiles: latestFiles });
-      return;
-    }
+      if (
+        options?.autoInsertImages &&
+        finalAdded.length === 1 &&
+        (finalAdded[0].kind === "image" || finalAdded[0].kind === "pdf")
+      ) {
+        insertProjectFileIntoMain(finalAdded[0], { overrideFiles: latestFiles });
+        return;
+      }
 
-    if (options?.autoInsertImages && finalAdded.every((f) => f.kind === "image")) {
-      let nextSrc = ensureUsePackageInSource(dataRef.current.source || "", "graphicx");
-      const combinedSnippets = finalAdded
-        .map((f) => buildInsertSnippetForProjectFile(f).snippet)
-        .join("");
-      const endDocIdx = nextSrc.lastIndexOf("\\end{document}");
-      const pos = endDocIdx >= 0 ? endDocIdx : nextSrc.length;
-      nextSrc = nextSrc.slice(0, pos) + combinedSnippets + nextSrc.slice(pos);
-      updateData({ source: nextSrc, files: latestFiles });
-      flash(`Added & inserted ${finalAdded.length} images`);
-      return;
-    }
+      if (options?.autoInsertImages && finalAdded.every((f) => f.kind === "image")) {
+        let nextSrc = ensureUsePackageInSource(dataRef.current.source || "", "graphicx");
+        const combinedSnippets = finalAdded
+          .map((f) => buildInsertSnippetForProjectFile(f).snippet)
+          .join("");
+        const endDocIdx = nextSrc.lastIndexOf("\\end{document}");
+        const pos = endDocIdx >= 0 ? endDocIdx : nextSrc.length;
+        nextSrc = nextSrc.slice(0, pos) + combinedSnippets + nextSrc.slice(pos);
+        updateData({ source: nextSrc, files: latestFiles });
+        onSaveNowRef.current?.();
+        setCompileNonce((n) => n + 1);
+        flash(`Added & inserted ${finalAdded.length} images`);
+        return;
+      }
 
-    updateData({ files: latestFiles });
-    if (finalAdded.length === 1) {
-      flash(`Attached ${finalAdded[0].path}`);
-    } else {
-      flash(`Attached ${finalAdded.length} files to project`);
+      updateData({ files: latestFiles });
+      onSaveNowRef.current?.();
+      setCompileNonce((n) => n + 1);
+      if (finalAdded.length === 1) {
+        flash(`Attached ${finalAdded[0].path}`);
+      } else {
+        flash(`Attached ${finalAdded.length} files to project`);
+      }
+    } finally {
+      if (mountedRef.current) setUploadingAssets(false);
     }
   };
 
@@ -1433,7 +1524,8 @@ export const MoonLatexEditor: React.FC<MoonLatexEditorProps> = ({
     if (activeFileId !== null) {
       setActiveFileId(null);
     }
-    if (viewMode === "preview") setViewMode("split");
+    if (viewMode === "preview") setViewMode(isMobile ? "code" : "split");
+    if (isMobile) setSidebarTab(null);
     const lines = mainSource.split(/\r?\n/);
     const clamped = Math.max(1, Math.min(lines.length, lineNum));
     let charPos = 0;
@@ -2093,25 +2185,25 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
 
       {/* Top Ribbon */}
       <div className="border-b border-[#DCE5E6] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF3F4] px-4 pt-2">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#0F766E] text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF3F4] px-3 pt-2 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#0F766E] text-white">
                 <Sigma className="h-3.5 w-3.5" />
               </span>
               <input
                 value={fileName}
                 onChange={(e) => onRename(e.target.value)}
-                className="w-44 rounded-lg border border-transparent bg-[#F4F8F8] px-2.5 py-1 text-xs font-bold text-[#0F172A] outline-none hover:border-[#CBD9DC] focus:border-[#0F766E] focus:bg-white sm:w-52"
+                className="w-32 rounded-lg border border-transparent bg-[#F4F8F8] px-2 py-1 text-xs font-bold text-[#0F172A] outline-none hover:border-[#CBD9DC] focus:border-[#0F766E] focus:bg-white sm:w-52 sm:px-2.5"
               />
             </div>
 
-            <div className="flex items-center gap-0.5">
+            <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
               {(
                 [
                   { id: "file", label: t("ribbon.file") },
                   { id: "insert", label: t("ribbon.insert") },
-                  { id: "math", label: "Math & Symbols" },
+                  { id: "math", label: isMobile ? "Math" : "Math & Symbols" },
                   { id: "page", label: t("ribbon.layout") },
                 ] as const
               ).map((tab) => (
@@ -2119,7 +2211,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
                   key={tab.id}
                   type="button"
                   onClick={() => setRibbonTab(tab.id)}
-                  className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 ${
                     ribbonTab === tab.id
                       ? "border-[#0F766E] text-[#0F766E]"
                       : "border-transparent text-[#57534E] hover:text-[#0F172A]"
@@ -2132,14 +2224,41 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 pb-1.5">
+            {/* Save & Recompile Button */}
+            <button
+              type="button"
+              disabled={isSaving || uploadingAssets}
+              onClick={() => void handleSaveProject()}
+              title="Save project & refresh preview (Ctrl+S)"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition disabled:opacity-60 ${
+                savedPulse
+                  ? "border border-[#10B981] bg-[#ECFDF5] text-[#047857]"
+                  : "bg-[#0F766E] text-white shadow-2xs hover:bg-[#115E59]"
+              }`}
+            >
+              {isSaving || uploadingAssets ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : savedPulse ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{savedPulse ? "Saved" : t("common.save")}</span>
+            </button>
+
             {/* Code / Split / Preview Switcher */}
             <div className="flex rounded-lg border border-[#DCE5E6] bg-[#F4F8F8] p-0.5 text-[11px]">
               {(
-                [
-                  { id: "code" as const, label: "Code", icon: Code2 },
-                  { id: "split" as const, label: "Split", icon: Columns2 },
-                  { id: "preview" as const, label: "Preview", icon: Eye },
-                ] as const
+                isMobile
+                  ? ([
+                      { id: "code" as const, label: "Code", icon: Code2 },
+                      { id: "preview" as const, label: "Preview", icon: Eye },
+                    ] as const)
+                  : ([
+                      { id: "code" as const, label: "Code", icon: Code2 },
+                      { id: "split" as const, label: "Split", icon: Columns2 },
+                      { id: "preview" as const, label: "Preview", icon: Eye },
+                    ] as const)
               ).map((m) => {
                 const Icon = m.icon;
                 return (
@@ -2154,7 +2273,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
                     }`}
                   >
                     <Icon className="h-3 w-3" />
-                    <span className="hidden sm:inline">{m.label}</span>
+                    <span className={isMobile ? "inline" : "hidden sm:inline"}>{m.label}</span>
                   </button>
                 );
               })}
@@ -2164,7 +2283,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               type="button"
               onClick={() => setSidebarTab((cur) => (cur === "files" ? null : "files"))}
               title="Project Files (images, .bib, .tex, .sty, .csv, code, .pdf)"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 sidebarTab === "files"
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
@@ -2183,7 +2302,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               type="button"
               onClick={() => setSidebarTab((cur) => (cur === "outline" ? null : "outline"))}
               title="Toggle Document Outline"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 sidebarTab === "outline"
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
@@ -2197,7 +2316,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               type="button"
               onClick={() => setPackagesOpen((v) => !v)}
               title="LaTeX CTAN Packages (auto-downloaded on \\usepackage)"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 packagesOpen
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : missingPackages.length > 0
@@ -2222,7 +2341,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               type="button"
               onClick={() => (findOpen ? setFindOpen(false) : openFindBar(false))}
               title="Find & Replace (Ctrl+F)"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 findOpen
                   ? "border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]"
                   : "border-[#DCE5E6] bg-white text-[#57534E] hover:border-[#0F766E]"
@@ -2232,17 +2351,19 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               <span className="hidden lg:inline">Find</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => importInputRef.current?.click()}
-              title="Import .tex file"
-              className="inline-flex items-center gap-1 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-1 text-xs font-semibold text-[#115E59] hover:border-[#0F766E]"
-            >
-              <Upload className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span className="hidden sm:inline">{t("common.import")}</span>
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                title="Import .tex file"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-1 text-xs font-semibold text-[#115E59] hover:border-[#0F766E]"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#0F766E]" />
+                <span className="hidden sm:inline">{t("common.import")}</span>
+              </button>
+            )}
 
-            {onOpenManual && (
+            {onOpenManual && !isMobile && (
               <button
                 type="button"
                 onClick={onOpenManual}
@@ -2254,25 +2375,41 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => void handleExportPdf(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#DCE5E6] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:border-[#B81D24]"
-            >
-              <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
-              <span className="hidden xl:inline">{t("editor.openInPdf")}</span>
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={() => void handleExportPdf(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#DCE5E6] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:border-[#B81D24]"
+              >
+                <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
+                <span className="hidden xl:inline">{t("editor.openInPdf")}</span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Ribbon Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 text-xs">
+        <div
+          className={`flex items-center gap-1.5 px-3 py-2 text-xs sm:px-4 ${
+            isMobile
+              ? "no-scrollbar flex-nowrap overflow-x-auto [&>*]:shrink-0"
+              : "flex-wrap"
+          }`}
+        >
           {ribbonTab === "file" && (
             <>
               <button
                 type="button"
+                disabled={isSaving || uploadingAssets}
+                onClick={() => void handleSaveProject()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-2.5 py-1 font-semibold text-white hover:bg-[#115E59] disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" /> {savedPulse ? "Saved" : t("common.save")}
+              </button>
+              <button
+                type="button"
                 onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-2.5 py-1 font-semibold text-white hover:bg-[#115E59]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F766E] bg-white px-2.5 py-1 font-semibold text-[#0F766E] hover:bg-[#F0FDFA]"
               >
                 <Upload className="h-3.5 w-3.5" /> Import .tex / .zip
               </button>
@@ -2709,9 +2846,22 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
 
         {/* Collapsible Project Files & Document Outline Sidebar */}
         {sidebarTab && (
-          <aside className="flex w-60 shrink-0 flex-col border-r border-[#DCE5E6] bg-white">
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setSidebarTab(null)}
+                className="absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+              />
+            )}
+            <aside
+              className={
+                isMobile
+                  ? "absolute inset-y-0 left-0 z-40 flex w-[84vw] max-w-[300px] flex-col border-r border-[#DCE5E6] bg-white shadow-2xl"
+                  : "flex w-60 shrink-0 flex-col border-r border-[#DCE5E6] bg-white"
+              }
+            >
             {/* Sidebar Mode Switcher */}
-            <div className="flex items-center border-b border-[#EEF3F4] bg-[#F8FAFB] p-1.5">
+            <div className="flex items-center gap-1 border-b border-[#EEF3F4] bg-[#F8FAFB] p-1.5">
               <button
                 type="button"
                 onClick={() => setSidebarTab("files")}
@@ -2739,6 +2889,16 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
                 <ListTree className="h-3 w-3" />
                 <span>Outline</span>
               </button>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab(null)}
+                  className="rounded-md p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+                  aria-label="Close panel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             {sidebarTab === "files" ? (
@@ -3061,6 +3221,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               </>
             )}
           </aside>
+          </>
         )}
 
         {/* Code Editor / Binary Asset Inspector Pane */}
@@ -3522,12 +3683,22 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               </div>
             </div>
 
-            <div ref={previewScrollRef} className="flex-1 overflow-auto p-6">
+            <div ref={previewScrollRef} className={`flex-1 overflow-auto ${isMobile ? "p-3" : "p-6"}`}>
+              {(() => {
+                const mobileFit = isMobile
+                  ? Math.min(1, Math.max(0.36, (viewportWidth - 24) / paperWidthPx))
+                  : 1;
+                const effectiveScale = mobileFit * (zoom / 100);
+                return (
               <div
-                className="mx-auto origin-top space-y-7 pb-8 transition-transform"
+                className="mx-auto space-y-7 pb-8 transition-transform"
                 style={{
                   width: `${paperWidthPx}px`,
-                  transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
+                  transformOrigin: isMobile ? "top left" : "top center",
+                  transform:
+                    Math.abs(effectiveScale - 1) > 0.005
+                      ? `scale(${effectiveScale})`
+                      : undefined,
                 }}
               >
                 {compiled.pages.map((page, pageIdx) => {
@@ -3640,13 +3811,28 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
                   );
                 })}
               </div>
+                );
+              })()}
             </div>
           </div>
         )}
 
         {/* Collapsible CTAN Packages Auto-Loader Panel */}
         {packagesOpen && (
-          <aside className="flex w-80 shrink-0 flex-col border-l border-[#DCE5E6] bg-white">
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setPackagesOpen(false)}
+                className="absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+              />
+            )}
+            <aside
+              className={
+                isMobile
+                  ? "absolute inset-y-0 right-0 z-40 flex w-[86vw] max-w-[320px] flex-col border-l border-[#DCE5E6] bg-white shadow-2xl"
+                  : "flex w-80 shrink-0 flex-col border-l border-[#DCE5E6] bg-white"
+              }
+            >
             <div className="flex items-center justify-between border-b border-[#EEF3F4] px-3 py-2">
               <div className="flex items-center gap-1.5">
                 <Package className="h-3.5 w-3.5 text-[#0F766E]" />
@@ -3895,6 +4081,7 @@ ${isBeamerExport ? "@page{size:landscape;}" : ""}
               )}
             </div>
           </aside>
+          </>
         )}
       </div>
 

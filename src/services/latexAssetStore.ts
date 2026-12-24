@@ -110,12 +110,40 @@ function openAssetDb(): Promise<IDBDatabase | null> {
   return openPromise;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      }
+    );
+  });
+}
+
 async function withAssetDbRetry<T>(
   op: (db: IDBDatabase) => Promise<T>,
   fallback: T
 ): Promise<T> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const db = await openAssetDb();
+    const db = await withTimeout(openAssetDb(), 3500, null);
     if (!db) {
       if (attempt === 0) {
         resetAssetDb();
@@ -125,7 +153,17 @@ async function withAssetDbRetry<T>(
       return fallback;
     }
     try {
-      return await op(db);
+      const sentinel = Symbol("idb-timeout");
+      const res = await withTimeout<T | typeof sentinel>(op(db), 4500, sentinel);
+      if (res === sentinel) {
+        resetAssetDb();
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 50));
+          continue;
+        }
+        return fallback;
+      }
+      return res;
     } catch {
       resetAssetDb();
       if (attempt === 0) {
@@ -134,6 +172,58 @@ async function withAssetDbRetry<T>(
     }
   }
   return fallback;
+}
+
+export function normalizeImageMimeType(
+  rawMime: string | undefined,
+  bytes?: Uint8Array
+): string {
+  const lower = (rawMime || "").split(";")[0].trim().toLowerCase();
+  if (lower === "image/x-png") return "image/png";
+  if (lower === "image/pjpeg" || lower === "image/jpg" || lower === "image/jfif") {
+    return "image/jpeg";
+  }
+  if (lower === "image/x-ms-bmp") return "image/bmp";
+  if (
+    lower === "image/png" ||
+    lower === "image/jpeg" ||
+    lower === "image/webp" ||
+    lower === "image/gif" ||
+    lower === "image/bmp" ||
+    lower === "image/avif" ||
+    lower === "image/svg+xml" ||
+    lower === "image/x-icon" ||
+    lower === "image/vnd.microsoft.icon"
+  ) {
+    return lower;
+  }
+  if (bytes && bytes.byteLength >= 12) {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return "image/png";
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return "image/jpeg";
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return "image/gif";
+    }
+    if (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+      return "image/bmp";
+    }
+  }
+  return lower || "application/octet-stream";
 }
 
 export function bytesToDataUrl(bytes: Uint8Array, mimeType: string): string {
@@ -268,17 +358,78 @@ export function measureImageDataUrl(
 ): Promise<{ width: number; height: number } | null> {
   if (typeof Image === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
+    let done = false;
+    const finish = (val: { width: number; height: number } | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 3500);
     const img = new Image();
     img.onload = () => {
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+        finish({ width: img.naturalWidth, height: img.naturalHeight });
       } else {
-        resolve(null);
+        finish(null);
       }
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => finish(null);
     img.src = dataUrl;
   });
+}
+
+export async function rasterizeImageBytesToPng(
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  if (typeof document === "undefined" || typeof URL === "undefined" || typeof Image === "undefined") {
+    return null;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blobUrl = URL.createObjectURL(new Blob([copy], { type: mimeType || "image/png" }));
+  try {
+    return await new Promise<{ dataUrl: string; width: number; height: number } | null>((resolve) => {
+      let done = false;
+      const finish = (val: { dataUrl: string; width: number; height: number } | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => finish(null), 4000);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+            finish(null);
+            return;
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            finish(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          finish({
+            dataUrl: canvas.toDataURL("image/png"),
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+          });
+        } catch {
+          finish(null);
+        }
+      };
+      img.onerror = () => finish(null);
+      img.src = blobUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
 }
 
 export async function renderPdfFirstPagePreview(

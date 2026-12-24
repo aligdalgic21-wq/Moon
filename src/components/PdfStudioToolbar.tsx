@@ -445,7 +445,7 @@ export const PdfStudioToolbar: React.FC<PdfStudioToolbarProps> = ({
       className="relative z-30 flex w-full shrink-0 items-center justify-center border-b border-[#E6DEDE] bg-[#FAF8F8] px-3 py-1"
     >
       {/* Docked Moon Studio Ink & Markup Ribbon */}
-      <div className="flex flex-wrap items-center justify-center gap-0.5 touch-manipulation">
+      <div className="no-scrollbar flex w-full flex-nowrap items-center justify-start gap-0.5 overflow-x-auto touch-manipulation sm:w-auto sm:flex-wrap sm:justify-center sm:overflow-visible [&>*]:shrink-0">
         {/* Undo / Redo */}
         <div className="flex items-center gap-0.5 pr-1">
           <button

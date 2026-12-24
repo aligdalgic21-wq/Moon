@@ -22,6 +22,7 @@ import {
   Image as ImageIcon,
   Italic,
   Layers,
+  Lock,
   MessageSquare,
   Minus,
   Paintbrush,
@@ -56,6 +57,7 @@ import {
   createSlideDeckFromStyleTemplate,
   createSlideFromLayout,
   DEFAULT_SLIDE_DECK_STYLE,
+  isLegacyTemplateSlideElement,
   STYLE_TEMPLATES,
   uid,
 } from "../utils/templates";
@@ -81,6 +83,7 @@ import { ColorSwatchPicker } from "./ColorSwatchPicker";
 import { FontSizeControl } from "./FontSizeControl";
 import { FontFamilySelect } from "./FontFamilySelect";
 import { useI18n } from "../i18n";
+import { useIsMobile } from "../hooks/useMobileLayout";
 
 const SLIDE_TEXT_SWATCHES = [
   { name: "Charcoal", value: "#1C1917" },
@@ -247,6 +250,13 @@ function buildElementTextDecoration(el: SlideElement): string | undefined {
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
+function isElementPositionLocked(el: SlideElement, slide?: MoonSlideItem): boolean {
+  if (el.locked === true || el.isTemplateElement === true) return true;
+  if (el.locked === false) return false;
+  if (slide && isLegacyTemplateSlideElement(el, slide.layout)) return true;
+  return false;
+}
+
 export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   fileName,
   data,
@@ -256,8 +266,9 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   onOpenManual,
 }) => {
   const { t } = useI18n();
+  const isMobile = useIsMobile();
   const [ribbonTab, setRibbonTab] = useState<SlideRibbonTab>("home");
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => !isMobile);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("slide");
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
@@ -289,6 +300,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   const safeIdx = Math.max(0, Math.min(activeIndex, data.slides.length - 1));
   const currentSlide = data.slides[safeIdx] || data.slides[0];
   const selectedEl = currentSlide?.elements.find((e) => e.id === selectedElId) || null;
+  const selectedElLocked = selectedEl ? isElementPositionLocked(selectedEl, currentSlide) : false;
+
+  useEffect(() => {
+    if (isMobile) {
+      setInspectorOpen(false);
+    }
+  }, [isMobile]);
 
   const effectiveDeckStyle = useMemo(
     () => resolveDeckStyle(data, currentSlide),
@@ -382,6 +400,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
       id: uid("el"),
       x: Math.min(92, +(el.x + 3).toFixed(1)),
       y: Math.min(90, +(el.y + 3).toFixed(1)),
+      locked: false,
+      isTemplateElement: false,
     };
     updateCurrentSlide((s) => ({ ...s, elements: [...s.elements, copy] }));
     setSelectedElId(copy.id);
@@ -431,25 +451,30 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [presenting, data, safeIdx, selectedEl, selectedElId]);
 
-  // Release drag state cleanly if mouseup happens outside the stage or the window loses focus
+  // Release drag state cleanly if mouseup/touchend happens outside the stage or the window loses focus
   useEffect(() => {
     if (!dragState) return;
     const clearDrag = () => setDragState(null);
     window.addEventListener("mouseup", clearDrag);
+    window.addEventListener("touchend", clearDrag);
+    window.addEventListener("touchcancel", clearDrag);
     window.addEventListener("blur", clearDrag);
     return () => {
       window.removeEventListener("mouseup", clearDrag);
+      window.removeEventListener("touchend", clearDrag);
+      window.removeEventListener("touchcancel", clearDrag);
       window.removeEventListener("blur", clearDrag);
     };
   }, [dragState]);
 
-  // Drag / Resize handlers on stage
-  const handleStageMouseMove = (e: React.MouseEvent) => {
-    if (!dragState || !stageRef.current) return;
+  const applyDragClientPoint = (clientX: number, clientY: number) => {
+    if (!dragState || !stageRef.current || !currentSlide) return;
+    const targetEl = currentSlide.elements.find((el) => el.id === dragState.id);
+    if (!targetEl || isElementPositionLocked(targetEl, currentSlide)) return;
     const rect = stageRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const dxPct = ((e.clientX - dragState.startMouseX) / rect.width) * 100;
-    const dyPct = ((e.clientY - dragState.startMouseY) / rect.height) * 100;
+    const dxPct = ((clientX - dragState.startMouseX) / rect.width) * 100;
+    const dyPct = ((clientY - dragState.startMouseY) / rect.height) * 100;
 
     if (dragState.mode === "move") {
       updateElement(dragState.id, {
@@ -462,6 +487,17 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
         h: Math.max(1, Math.min(100, +(dragState.origH + dyPct).toFixed(1))),
       });
     }
+  };
+
+  // Drag / Resize handlers on stage
+  const handleStageMouseMove = (e: React.MouseEvent) => {
+    applyDragClientPoint(e.clientX, e.clientY);
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent) => {
+    if (!dragState || e.touches.length !== 1) return;
+    const t0 = e.touches[0];
+    applyDragClientPoint(t0.clientX, t0.clientY);
   };
 
   const handleAddSlide = (layout: SlideLayout) => {
@@ -505,8 +541,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
   };
 
   const insertElement = (el: SlideElement) => {
-    updateCurrentSlide((s) => ({ ...s, elements: [...s.elements, el] }));
-    setSelectedElId(el.id);
+    const unlockedEl: SlideElement = {
+      ...el,
+      locked: false,
+      isTemplateElement: false,
+    };
+    updateCurrentSlide((s) => ({ ...s, elements: [...s.elements, unlockedEl] }));
+    setSelectedElId(unlockedEl.id);
     setInspectorTab("element");
   };
 
@@ -527,6 +568,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           objectFit: "cover",
           borderRadius: cur.effectiveDeckStyle.borderRadius,
           opacity: 1,
+          locked: false,
+          isTemplateElement: false,
         };
         const nextSlides = cur.data.slides.map((s, idx) =>
           idx === cur.safeIdx ? { ...s, elements: [...s.elements, newEl] } : s
@@ -1028,14 +1071,14 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
 
       {/* Top Ribbon */}
       <div className="border-b border-[#E6DEDE] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2ECEC] px-4 pt-2">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2ECEC] px-3 pt-2 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <input
               value={fileName}
               onChange={(e) => onRename(e.target.value)}
-              className="w-44 rounded-lg border border-transparent bg-[#FAF8F8] px-2.5 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#B45309] focus:bg-white sm:w-52"
+              className="w-32 rounded-lg border border-transparent bg-[#FAF8F8] px-2 py-1 text-xs font-bold text-[#1C1917] outline-none hover:border-[#E6DEDE] focus:border-[#B45309] focus:bg-white sm:w-52 sm:px-2.5"
             />
-            <div className="flex items-center gap-0.5">
+            <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
               {(
                 [
                   { id: "file", label: t("ribbon.file") },
@@ -1050,12 +1093,12 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                   type="button"
                   onClick={() => {
                     setRibbonTab(tab.id);
-                    if (tab.id === "design") {
+                    if (tab.id === "design" && !isMobile) {
                       setInspectorOpen(true);
                       setInspectorTab("slide");
                     }
                   }}
-                  className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 ${
                     ribbonTab === tab.id
                       ? "border-[#B45309] text-[#B45309]"
                       : "border-transparent text-[#57534E] hover:text-[#1C1917]"
@@ -1067,12 +1110,12 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pb-1.5">
+          <div className="flex items-center gap-1.5 pb-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setInspectorOpen((v) => !v)}
               title="Toggle Full Style Inspector"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition sm:gap-1.5 sm:px-2.5 ${
                 inspectorOpen
                   ? "border-[#B45309] bg-[#FEF7EC] text-[#92400E]"
                   : "border-[#E6DEDE] bg-white text-[#57534E] hover:border-[#B45309] hover:text-[#B45309]"
@@ -1081,17 +1124,19 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Style</span>
             </button>
-            <button
-              type="button"
-              disabled={importingSlide}
-              onClick={() => slideImportInputRef.current?.click()}
-              title="Import PPTX, ODP, PDF, Markdown, or TXT presentation"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F4D5A6] bg-[#FEF7EC] px-2.5 py-1 text-xs font-semibold text-[#78350F] hover:border-[#B45309] hover:bg-[#FDEBC8] disabled:opacity-50"
-            >
-              <Upload className="h-3.5 w-3.5 text-[#B45309]" />
-              <span className="hidden sm:inline">{importingSlide ? t("suite.importing") : t("common.import")}</span>
-            </button>
-            {onOpenManual && (
+            {!isMobile && (
+              <button
+                type="button"
+                disabled={importingSlide}
+                onClick={() => slideImportInputRef.current?.click()}
+                title="Import PPTX, ODP, PDF, Markdown, or TXT presentation"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#F4D5A6] bg-[#FEF7EC] px-2.5 py-1 text-xs font-semibold text-[#78350F] hover:border-[#B45309] hover:bg-[#FDEBC8] disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#B45309]" />
+                <span className="hidden sm:inline">{importingSlide ? t("suite.importing") : t("common.import")}</span>
+              </button>
+            )}
+            {onOpenManual && !isMobile && (
               <button
                 type="button"
                 onClick={onOpenManual}
@@ -1102,25 +1147,28 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                 <span className="hidden md:inline">{t("suite.guide")}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleExportPdf(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B81D24]"
-            >
-              <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
-              <span className="hidden md:inline">{t("editor.openInPdf")}</span>
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={() => handleExportPdf(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B81D24]"
+              >
+                <FileCheck2 className="h-3.5 w-3.5 text-[#B81D24]" />
+                <span className="hidden md:inline">{t("editor.openInPdf")}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleExportPdf(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6DEDE] bg-white px-2.5 py-1 text-xs font-semibold text-[#292524] hover:border-[#B45309]"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E6DEDE] bg-white px-2 py-1 text-xs font-semibold text-[#292524] hover:border-[#B45309] sm:gap-1.5 sm:px-2.5"
             >
-              <Download className="h-3.5 w-3.5" /> PDF
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">PDF</span>
             </button>
             <button
               type="button"
               onClick={() => setPresenting(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#B45309] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#92400E]"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#B45309] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#92400E] sm:gap-1.5 sm:px-3.5"
             >
               <Play className="h-3.5 w-3.5 fill-white" /> {t("editor.present")}
             </button>
@@ -1128,7 +1176,13 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
         </div>
 
         {/* Ribbon Controls */}
-        <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
+        <div
+          className={`flex items-center gap-2 px-3 py-2 text-xs sm:px-4 ${
+            isMobile
+              ? "no-scrollbar flex-nowrap overflow-x-auto [&>*]:shrink-0"
+              : "flex-wrap"
+          }`}
+        >
           {ribbonTab === "file" && (
             <>
               <button
@@ -1711,7 +1765,8 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
           </div>
         )}
 
-        {/* Slide Filmstrip */}
+        {/* Slide Filmstrip (Desktop Left Rail) */}
+        {!isMobile && (
         <aside className="flex w-48 shrink-0 flex-col border-r border-[#E6DEDE] bg-white">
           <div className="flex items-center justify-between border-b border-[#F0EAEA] px-3 py-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
@@ -1812,14 +1867,20 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             })}
           </div>
         </aside>
+        )}
 
         {/* Center Interactive Stage + Speaker Notes */}
         <div className="flex min-w-0 flex-1 flex-col">
           <div
-            className="flex flex-1 items-center justify-center overflow-auto p-6"
+            className={`flex flex-1 items-center justify-center overflow-auto ${
+              isMobile ? "p-3" : "p-6"
+            }`}
             onMouseMove={handleStageMouseMove}
             onMouseUp={() => setDragState(null)}
             onMouseLeave={() => setDragState(null)}
+            onTouchMove={handleStageTouchMove}
+            onTouchEnd={() => setDragState(null)}
+            onTouchCancel={() => setDragState(null)}
           >
             {currentSlide && (
               <div
@@ -1835,6 +1896,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
 
                 {currentSlide.elements.map((el) => {
                   const selected = el.id === selectedElId;
+                  const locked = isElementPositionLocked(el, currentSlide);
                   const isEmptyText = el.type === "text" && !(el.content || "").trim();
                   const hasTextBoxStyle =
                     el.type === "text" &&
@@ -1847,6 +1909,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                       onMouseDown={(e) => {
                         e.stopPropagation();
                         setSelectedElId(el.id);
+                        if (locked) return;
                         setDragState({
                           id: el.id,
                           mode: "move",
@@ -1858,7 +1921,26 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                           origH: el.h,
                         });
                       }}
+                      onTouchStart={(e) => {
+                        if (e.touches.length !== 1) return;
+                        e.stopPropagation();
+                        setSelectedElId(el.id);
+                        if (locked || el.type === "text") return;
+                        const t0 = e.touches[0];
+                        setDragState({
+                          id: el.id,
+                          mode: "move",
+                          startMouseX: t0.clientX,
+                          startMouseY: t0.clientY,
+                          origX: el.x,
+                          origY: el.y,
+                          origW: el.w,
+                          origH: el.h,
+                        });
+                      }}
                       className={`group absolute transition-shadow ${
+                        locked ? "cursor-default" : "cursor-move"
+                      } ${
                         selected
                           ? "z-20 ring-2 ring-[#B45309]"
                           : isEmptyText && !hasTextBoxStyle
@@ -1918,7 +2000,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                                 : undefined
                             }
                             onMouseDown={(e) => {
-                              if (selected) e.stopPropagation();
+                              if (selected || locked) e.stopPropagation();
                             }}
                             onFocus={() => setSelectedElId(el.id)}
                             onChange={(e) => updateElement(el.id, { content: e.target.value })}
@@ -1929,7 +2011,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                             }`}
                             style={{
                               fontFamily: el.fontFamily ? formatFontStack(el.fontFamily) : undefined,
-                              fontSize: `${el.fontSize || 20}px`,
+                              fontSize: `${(el.fontSize || 20) * (isMobile ? 0.6 : 1)}px`,
                               fontWeight: getFontWeightNumber(el.fontWeight),
                               fontStyle: el.italic ? "italic" : "normal",
                               textDecoration: buildElementTextDecoration(el),
@@ -1942,10 +2024,10 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                           />
                         </div>
                       ) : (
-                        renderElementStatic(el, 1)
+                        renderElementStatic(el, isMobile ? 0.6 : 1)
                       )}
 
-                      {selected && (
+                      {selected && !locked && (
                         <div
                           onMouseDown={(e) => {
                             e.stopPropagation();
@@ -1954,6 +2036,21 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                               mode: "resize",
                               startMouseX: e.clientX,
                               startMouseY: e.clientY,
+                              origX: el.x,
+                              origY: el.y,
+                              origW: el.w,
+                              origH: el.h,
+                            });
+                          }}
+                          onTouchStart={(e) => {
+                            if (e.touches.length !== 1) return;
+                            e.stopPropagation();
+                            const t0 = e.touches[0];
+                            setDragState({
+                              id: el.id,
+                              mode: "resize",
+                              startMouseX: t0.clientX,
+                              startMouseY: t0.clientY,
                               origX: el.x,
                               origY: el.y,
                               origW: el.w,
@@ -1971,8 +2068,83 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
             )}
           </div>
 
+          {/* Horizontal Slide Strip for narrow viewports */}
+          {isMobile && (
+            <div className="border-t border-[#E6DEDE] bg-white px-2.5 py-2">
+              <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+                {data.slides.map((slide, idx) => {
+                  const active = idx === safeIdx;
+                  return (
+                    <div
+                      key={slide.id}
+                      onClick={() => {
+                        setActiveIndex(idx);
+                        setSelectedElId(null);
+                      }}
+                      className={`w-24 shrink-0 cursor-pointer rounded-lg border p-1 transition ${
+                        active
+                          ? "border-[#B45309] bg-[#FEF7EC]"
+                          : "border-[#EAE2E2] bg-[#FAF8F8]"
+                      }`}
+                    >
+                      <div
+                        dir="ltr"
+                        className="relative aspect-video w-full overflow-hidden rounded border border-[#E2DADA]"
+                        style={getSlideContainerStyle(slide, 0.14)}
+                      >
+                        {renderSlideSurfaceChrome(slide, 0.16)}
+                        {slide.elements.map((el) => (
+                          <div
+                            key={el.id}
+                            className="pointer-events-none absolute overflow-hidden"
+                            style={{
+                              left: `${el.x}%`,
+                              top: `${el.y}%`,
+                              width: `${el.w}%`,
+                              height: `${el.h}%`,
+                              opacity: el.opacity ?? 1,
+                              transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                            }}
+                          >
+                            {renderElementStatic(el, 0.12, true, slide)}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[10px]">
+                        <span className={`font-bold ${active ? "text-[#92400E]" : "text-[#57534E]"}`}>
+                          {idx + 1}
+                        </span>
+                        {active && data.slides.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteSlide();
+                            }}
+                            className="rounded p-0.5 text-[#78716C] hover:text-[#B81D24]"
+                            aria-label="Delete slide"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleAddSlide("title-content")}
+                  className="flex h-[68px] w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-[#D9B88C] bg-[#FEF7EC] text-[10px] font-bold text-[#92400E]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Speaker Notes Strip */}
-          <div className="border-t border-[#E6DEDE] bg-white px-5 py-2.5">
+          <div className={`border-t border-[#E6DEDE] bg-white ${isMobile ? "px-3 py-2" : "px-5 py-2.5"}`}>
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
               <span>Speaker Notes · Slide {safeIdx + 1}</span>
               {statusNotice && (
@@ -1982,7 +2154,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               )}
             </div>
             <textarea
-              rows={2}
+              rows={isMobile ? 1 : 2}
               value={currentSlide?.notes || ""}
               onChange={(e) => updateCurrentSlide((s) => ({ ...s, notes: e.target.value }))}
               placeholder="Add presenter talking points for this slide..."
@@ -1993,9 +2165,22 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
 
         {/* Full Style Inspector Right Panel */}
         {inspectorOpen && currentSlide && (
-          <aside className="flex w-80 shrink-0 flex-col border-l border-[#E6DEDE] bg-white text-xs">
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setInspectorOpen(false)}
+                className="absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+              />
+            )}
+            <aside
+              className={
+                isMobile
+                  ? "absolute inset-y-0 right-0 z-40 flex w-[86vw] max-w-[320px] flex-col border-l border-[#E6DEDE] bg-white text-xs shadow-2xl"
+                  : "flex w-80 shrink-0 flex-col border-l border-[#E6DEDE] bg-white text-xs"
+              }
+            >
             {/* Inspector Mode Tabs */}
-            <div className="flex items-center border-b border-[#EFEAEA] bg-[#FAF8F8] p-1.5">
+            <div className="flex items-center gap-1 border-b border-[#EFEAEA] bg-[#FAF8F8] p-1.5">
               <button
                 type="button"
                 onClick={() => setInspectorTab("element")}
@@ -2018,6 +2203,16 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               >
                 Slide &amp; Deck
               </button>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen(false)}
+                  className="rounded-lg p-1.5 text-[#78716C] hover:bg-white hover:text-[#1C1917]"
+                  aria-label="Close style inspector"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
@@ -2556,37 +2751,47 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
                       </div>
 
                       {/* Exact Position & Size */}
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {(
-                          [
-                            { key: "x", label: "X%" },
-                            { key: "y", label: "Y%" },
-                            { key: "w", label: "W%" },
-                            { key: "h", label: "H%" },
-                          ] as const
-                        ).map((dim) => (
-                          <label key={dim.key} className="space-y-0.5">
-                            <span className="block text-[9.5px] font-bold text-[#78716C]">
-                              {dim.label}
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step={1}
-                              value={Math.round(selectedEl[dim.key])}
-                              onChange={(e) => {
-                                const num = parseFloat(e.target.value);
-                                if (!Number.isNaN(num)) {
-                                  updateElement(selectedEl.id, {
-                                    [dim.key]: Math.max(0, Math.min(100, num)),
-                                  });
-                                }
-                              }}
-                              className="w-full rounded-md border border-[#E6DEDE] bg-[#FAF8F8] px-1.5 py-1 font-mono-code text-[11px] text-[#1C1917] outline-none focus:border-[#B45309]"
-                            />
-                          </label>
-                        ))}
+                      <div className="space-y-1.5">
+                        {selectedElLocked && (
+                          <div className="inline-flex items-center gap-1 rounded-md bg-[#FAF8F8] px-2 py-1 text-[10px] font-semibold text-[#78716C] ring-1 ring-[#E6DEDE]">
+                            <Lock className="h-3 w-3 text-[#B45309]" />
+                            Template element position locked
+                          </div>
+                        )}
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(
+                            [
+                              { key: "x", label: "X%" },
+                              { key: "y", label: "Y%" },
+                              { key: "w", label: "W%" },
+                              { key: "h", label: "H%" },
+                            ] as const
+                          ).map((dim) => (
+                            <label key={dim.key} className="space-y-0.5">
+                              <span className="block text-[9.5px] font-bold text-[#78716C]">
+                                {dim.label}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                disabled={selectedElLocked}
+                                value={Math.round(selectedEl[dim.key])}
+                                onChange={(e) => {
+                                  if (selectedElLocked) return;
+                                  const num = parseFloat(e.target.value);
+                                  if (!Number.isNaN(num)) {
+                                    updateElement(selectedEl.id, {
+                                      [dim.key]: Math.max(0, Math.min(100, num)),
+                                    });
+                                  }
+                                }}
+                                className="w-full rounded-md border border-[#E6DEDE] bg-[#FAF8F8] px-1.5 py-1 font-mono-code text-[11px] text-[#1C1917] outline-none focus:border-[#B45309] disabled:cursor-not-allowed disabled:opacity-55"
+                              />
+                            </label>
+                          ))}
+                        </div>
                       </div>
 
                       {/* Layer Order */}
@@ -2947,6 +3152,7 @@ export const MoonSlideEditor: React.FC<MoonSlideEditorProps> = ({
               )}
             </div>
           </aside>
+          </>
         )}
       </div>
     </div>

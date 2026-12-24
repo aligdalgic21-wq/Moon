@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  LibraryFilter,
   MoonPdfData,
   PdfPaperTemplateId,
   PdfPaperTone,
@@ -46,19 +47,14 @@ import {
   isLinearSnappedShape,
 } from "../utils/stylusInk";
 import { useI18n } from "../i18n";
-
-type LibraryFilter =
-  | { type: "all" }
-  | { type: "favorites" }
-  | { type: "recent" }
-  | { type: "unfiled" }
-  | { type: "divider"; id: string }
-  | { type: "subject"; id: string };
+import { useIsMobile } from "../hooks/useMobileLayout";
 
 interface LibraryViewProps {
   files: WorkspaceFile[];
   dividers: WorkspaceDivider[];
   subjects: WorkspaceSubject[];
+  filter?: LibraryFilter;
+  onChangeFilter?: (next: LibraryFilter) => void;
   onOpenFile: (file: WorkspaceFile) => void;
   onCreateNote: (subjectId?: string | null, templateId?: string) => void;
   onCreateFromPaperTemplate?: (
@@ -320,6 +316,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   files,
   dividers,
   subjects,
+  filter: controlledFilter,
+  onChangeFilter,
   onOpenFile,
   onCreateNote,
   onCreateFromPaperTemplate,
@@ -340,7 +338,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDeleteSubject,
 }) => {
   const { t, formatRelativeTime } = useI18n();
-  const [filter, setFilter] = useState<LibraryFilter>({ type: "all" });
+  const isMobile = useIsMobile();
+  const [internalFilter, setInternalFilter] = useState<LibraryFilter>({ type: "all" });
+  const filter = controlledFilter ?? internalFilter;
+  const setFilter = (next: LibraryFilter) => {
+    if (onChangeFilter) {
+      onChangeFilter(next);
+    } else {
+      setInternalFilter(next);
+    }
+    if (isMobile) {
+      setFoldersDrawerOpen(false);
+    }
+  };
+  const [foldersDrawerOpen, setFoldersDrawerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "name">("recent");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
@@ -670,7 +681,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   return (
     <div
       onClick={() => moveMenuFileId && setMoveMenuFileId(null)}
-      className="flex h-full overflow-hidden bg-[#F4F6FA]"
+      className="relative flex h-full overflow-hidden bg-[#F4F6FA]"
     >
       <input
         ref={importInputRef}
@@ -685,7 +696,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       />
 
       {/* ==================== LEFT DIVIDER & SUBJECT SIDEBAR ==================== */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-[#E2E6EE] bg-[#F9FAFC] sm:w-[272px]">
+      {(!isMobile || foldersDrawerOpen) && (
+        <>
+          {isMobile && (
+            <div
+              onClick={() => setFoldersDrawerOpen(false)}
+              className="absolute inset-0 z-30 bg-[#0F172A]/35 backdrop-blur-[1px]"
+            />
+          )}
+          <aside
+            className={
+              isMobile
+                ? "absolute inset-y-0 left-0 z-40 flex w-[84vw] max-w-[300px] flex-col border-r border-[#E2E6EE] bg-[#F9FAFC] shadow-2xl"
+                : "flex w-64 shrink-0 flex-col border-r border-[#E2E6EE] bg-[#F9FAFC] sm:w-[272px]"
+            }
+          >
+            {isMobile && (
+              <div className="flex items-center justify-between border-b border-[#E2E6EE] bg-white px-4 py-3">
+                <span className="font-display text-sm font-extrabold text-[#0F172A]">
+                  {t("library.subjects")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFoldersDrawerOpen(false)}
+                  className="rounded-full p-1 text-[#64748B] hover:bg-[#F1F5F9]"
+                  aria-label={t("common.close")}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
           {/* Smart Collections */}
           <div className="space-y-0.5">
@@ -1092,10 +1132,168 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
       </aside>
+        </>
+      )}
 
       {/* ==================== RIGHT MAIN LIBRARY CANVAS ==================== */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Clean Minimal Library Header */}
+        {isMobile ? (
+          <div className="space-y-2.5 border-b border-[#E2E6EE] bg-white px-3.5 py-3">
+            {/* Top row: Folders button + Current Collection Title + View/Sort */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFoldersDrawerOpen(true)}
+                  aria-label={t("library.subjects")}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#DCE1EA] bg-[#F8FAFC] px-2.5 text-xs font-semibold text-[#334155] active:bg-[#EEF2F7]"
+                >
+                  <Folder className="h-3.5 w-3.5 text-[#2563EB]" />
+                  <span>{t("library.subjects")}</span>
+                </button>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: headerMeta.color }}
+                  />
+                  <h1 className="truncate font-display text-base font-extrabold tracking-tight text-[#0F172A]">
+                    {headerMeta.title}
+                  </h1>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSortBy((s) => (s === "recent" ? "name" : "recent"))}
+                  className="rounded-full border border-[#DCE1EA] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#475569]"
+                >
+                  {sortBy === "recent" ? t("library.sortRecent") : t("library.sortName")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode((v) => (v === "grid" ? "list" : "grid"))}
+                  title={viewMode === "grid" ? t("library.listView") : t("library.gridView")}
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-[#DCE1EA] bg-[#F8FAFC] text-[#475569]"
+                >
+                  {viewMode === "grid" ? (
+                    <List className="h-3.5 w-3.5" />
+                  ) : (
+                    <Grid2X2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Full-width Pill Search */}
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("library.searchPlaceholder")}
+                className="w-full rounded-full border border-[#DCE1EA] bg-[#F8FAFC] py-2 pl-9 pr-3 text-xs text-[#0F172A] outline-none focus:border-[#2563EB] focus:bg-white"
+              />
+            </div>
+
+            {/* Horizontal Scrollable Collection & Subject Chips */}
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: "all" as const, label: t("library.allNotes"), count: pdfNotes.length },
+                  {
+                    id: "favorites" as const,
+                    label: t("library.favorites"),
+                    count: pdfNotes.filter((f) => f.pinned).length,
+                  },
+                  { id: "recent" as const, label: t("library.recent"), count: Math.min(15, pdfNotes.length) },
+                  {
+                    id: "unfiled" as const,
+                    label: t("library.unfiledNotes"),
+                    count: pdfNotes.filter((f) => !f.subjectId || !subjectMap.has(f.subjectId))
+                      .length,
+                  },
+                ] as const
+              ).map((chip) => {
+                const active = filter.type === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setFilter({ type: chip.id })}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? "bg-[#2563EB] text-white shadow-2xs"
+                        : "border border-[#E2E6EE] bg-[#F8FAFC] text-[#475569]"
+                    }`}
+                  >
+                    <span>{chip.label}</span>
+                    <span className={`font-mono-code text-[10px] ${active ? "text-white/85" : "text-[#94A3B8]"}`}>
+                      {chip.count}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {subjects.map((sub) => {
+                const active = filter.type === "subject" && filter.id === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setFilter({ type: "subject", id: sub.id })}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? "bg-[#0F172A] text-white shadow-2xs"
+                        : "border border-[#E2E6EE] bg-white text-[#334155]"
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: sub.color }}
+                    />
+                    <span>{sub.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Compact Action Pill Row */}
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DCE1EA] bg-white px-3 py-1 text-[11px] font-semibold text-[#334155]"
+              >
+                <Upload className="h-3 w-3 text-[#2563EB]" />
+                {t("library.importPdf")}
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenCombineModal(activeSubjectId)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DCE1EA] bg-white px-3 py-1 text-[11px] font-semibold text-[#334155]"
+              >
+                <Layers className="h-3 w-3 text-[#2563EB]" />
+                {t("library.combine")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTemplatesModal(true)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DCE1EA] bg-white px-3 py-1 text-[11px] font-semibold text-[#334155]"
+              >
+                <LayoutTemplate className="h-3 w-3 text-[#2563EB]" />
+                {t("library.templates")}
+              </button>
+              {isOffline && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#CBD5E1] bg-[#F1F5F9] px-2.5 py-1 text-[10.5px] font-semibold text-[#334155]">
+                  <WifiOff className="h-3 w-3" />
+                  {t("library.offlineReady")}
+                </span>
+              )}
+            </div>
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E6EE] bg-white px-6 py-4">
           <div className="flex items-center gap-3">
             <span
@@ -1213,9 +1411,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </button>
           </div>
         </div>
+        )}
 
         {/* Notes & PDFs Collection Grid / List */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className={`flex-1 overflow-y-auto ${isMobile ? "p-3.5 pb-20" : "p-6"}`}>
           {visibleNotes.length === 0 ? (
             <div className="mx-auto mt-10 max-w-lg rounded-3xl border border-dashed border-[#CBD5E1] bg-white/80 p-10 text-center">
               <div
@@ -1294,14 +1493,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
           ) : viewMode === "grid" ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
               {visibleNotes.map((file) => {
                 const sub = file.subjectId ? subjectMap.get(file.subjectId) : undefined;
                 const moveOpen = moveMenuFileId === file.id;
                 return (
                   <div
                     key={file.id}
-                    draggable
+                    draggable={!isMobile}
                     onDragStart={(e) => {
                       e.dataTransfer.setData("text/moon-file-id", file.id);
                       e.dataTransfer.effectAllowed = "move";
@@ -1319,9 +1518,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         onToggleFavorite(file.id);
                       }}
                       title={file.pinned ? t("library.removeFavorite") : t("library.addFavorite")}
-                      className={`absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-sm transition ${
+                      className={`absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-sm transition ${
                         file.pinned
                           ? "bg-[#FEF3C7]/95 text-[#F59E0B] shadow-xs"
+                          : isMobile
+                          ? "bg-white/85 text-[#94A3B8]"
                           : "bg-white/80 text-[#94A3B8] opacity-0 hover:text-[#F59E0B] group-hover:opacity-100"
                       }`}
                     >
@@ -1627,6 +1828,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Floating New Note Action Button on compact viewports */}
+      {isMobile && (
+        <button
+          type="button"
+          onClick={() => onCreateNote(activeSubjectId)}
+          aria-label={t("library.newNote")}
+          className="fixed bottom-20 right-4 z-30 inline-flex h-12 items-center gap-1.5 rounded-full bg-[#2563EB] px-4 text-xs font-bold text-white shadow-lg shadow-[#2563EB]/30 active:scale-95"
+        >
+          <Plus className="h-4.5 w-4.5" />
+          <span>{t("library.newNote")}</span>
+        </button>
+      )}
 
       <PdfTemplatePickerModal
         open={showTemplatesModal}

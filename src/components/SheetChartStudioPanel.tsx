@@ -164,7 +164,7 @@ export const SheetChartStudioPanel: React.FC<SheetChartStudioPanelProps> = ({
   };
 
   return (
-    <aside className="flex w-[340px] shrink-0 flex-col border-l border-[#E6DEDE] bg-white">
+    <aside className="absolute inset-y-0 right-0 z-40 flex w-[88vw] max-w-[340px] shrink-0 flex-col border-l border-[#E6DEDE] bg-white shadow-2xl md:static md:z-auto md:w-[340px] md:shadow-none">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#F0EAEA] px-4 py-3">
         <div>

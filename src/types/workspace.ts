@@ -11,6 +11,14 @@ export type MoonAppId =
 
 export type WorkspaceFileKind = "pdf" | "doc" | "slide" | "sheet" | "latex";
 
+export type LibraryFilter =
+  | { type: "all" }
+  | { type: "favorites" }
+  | { type: "recent" }
+  | { type: "unfiled" }
+  | { type: "divider"; id: string }
+  | { type: "subject"; id: string };
+
 export interface WorkspaceDivider {
   id: string;
   name: string;
@@ -196,6 +204,10 @@ export interface SlideElement {
   shapeKind?: SlideShapeKind;
   imageUrl?: string;
   objectFit?: "cover" | "contain" | "fill";
+  /** Prevent dragging/resizing (used for slide template layout elements) */
+  locked?: boolean;
+  /** Marks elements that belong to a slide template layout */
+  isTemplateElement?: boolean;
 }
 
 export interface SlideDeckStyle {

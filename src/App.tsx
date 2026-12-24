@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   BookOpen,
   Command,
   FileCheck2,
@@ -9,12 +10,14 @@ import {
   Keyboard,
   LayoutGrid,
   Presentation,
+  Search,
   Settings,
   Sigma,
   StickyNote,
   Timer,
 } from "lucide-react";
 import type {
+  LibraryFilter,
   MoonAppId,
   MoonDocData,
   MoonLatexData,
@@ -117,34 +120,171 @@ import {
 } from "./components/WorkspaceManualModal";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { I18nProvider, isSupportedLanguage, translateMessage } from "./i18n";
+import { useIsMobile } from "./hooks/useMobileLayout";
 
 const MoonPdfEditor = lazy(() =>
   import("./components/MoonPdfEditor").then((m) => ({ default: m.MoonPdfEditor }))
 );
 
+interface MoonHistoryState {
+  __moonNav: true;
+  __moonIdx: number;
+  app: MoonAppId;
+  fileId?: string | null;
+  legalPage?: LegalPageId;
+  libraryFilter?: LibraryFilter;
+}
+
+const FILE_KINDS = new Set<WorkspaceFileKind>(["pdf", "doc", "slide", "sheet", "latex"]);
+
+function isFileKindApp(app: MoonAppId): app is WorkspaceFileKind {
+  return FILE_KINDS.has(app as WorkspaceFileKind);
+}
+
+function buildRouteUrl(
+  app: MoonAppId,
+  opts?: {
+    fileId?: string | null;
+    legalPage?: LegalPageId;
+    libraryFilter?: LibraryFilter;
+  }
+): string {
+  if (app === "legal") {
+    return LEGAL_PATHS[opts?.legalPage || "privacy"];
+  }
+  if (app === "home") {
+    const f = opts?.libraryFilter;
+    if (!f || f.type === "all") return "/";
+    const params = new URLSearchParams();
+    if (f.type === "subject") {
+      params.set("subject", f.id);
+    } else if (f.type === "divider") {
+      params.set("divider", f.id);
+    } else {
+      params.set("view", f.type);
+    }
+    return `/?${params.toString()}`;
+  }
+  if (app === "suite" || app === "settings") {
+    return `/${app}`;
+  }
+  if (opts?.fileId) {
+    return `/${app}?file=${encodeURIComponent(opts.fileId)}`;
+  }
+  return `/${app}`;
+}
+
+function parseRouteFromLocation(
+  pathname: string,
+  search: string,
+  availableFiles: WorkspaceFile[]
+): {
+  app: MoonAppId;
+  fileId: string | null;
+  legalPage: LegalPageId;
+  libraryFilter: LibraryFilter;
+} {
+  const matchedLegal = parseLegalPageFromPath(pathname);
+  if (matchedLegal) {
+    return {
+      app: "legal",
+      fileId: null,
+      legalPage: matchedLegal,
+      libraryFilter: { type: "all" },
+    };
+  }
+
+  const normPath = pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  const params = new URLSearchParams(search);
+
+  if (normPath === "/suite") {
+    return { app: "suite", fileId: null, legalPage: "privacy", libraryFilter: { type: "all" } };
+  }
+  if (normPath === "/settings") {
+    return { app: "settings", fileId: null, legalPage: "privacy", libraryFilter: { type: "all" } };
+  }
+
+  const kindSegment = normPath.slice(1) as WorkspaceFileKind;
+  if (FILE_KINDS.has(kindSegment)) {
+    const reqFileId = params.get("file");
+    const exact = reqFileId
+      ? availableFiles.find((f) => f.id === reqFileId && f.kind === kindSegment)
+      : null;
+    const fallback = exact || availableFiles.find((f) => f.kind === kindSegment) || null;
+    if (fallback) {
+      return {
+        app: kindSegment,
+        fileId: fallback.id,
+        legalPage: "privacy",
+        libraryFilter: { type: "all" },
+      };
+    }
+    return {
+      app: kindSegment === "pdf" ? "home" : "suite",
+      fileId: null,
+      legalPage: "privacy",
+      libraryFilter: { type: "all" },
+    };
+  }
+
+  let libraryFilter: LibraryFilter = { type: "all" };
+  const subjectParam = params.get("subject");
+  const dividerParam = params.get("divider");
+  const viewParam = params.get("view");
+  if (subjectParam) {
+    libraryFilter = { type: "subject", id: subjectParam };
+  } else if (dividerParam) {
+    libraryFilter = { type: "divider", id: dividerParam };
+  } else if (viewParam === "favorites" || viewParam === "recent" || viewParam === "unfiled") {
+    libraryFilter = { type: viewParam };
+  }
+
+  return {
+    app: "home",
+    fileId: null,
+    legalPage: "privacy",
+    libraryFilter,
+  };
+}
+
 export function App() {
-  const [legalPage, setLegalPage] = useState<LegalPageId>(
-    () => (typeof window !== "undefined" && parseLegalPageFromPath(window.location.pathname)) || "privacy"
-  );
-  const [activeApp, setActiveApp] = useState<MoonAppId>(() =>
-    typeof window !== "undefined" && parseLegalPageFromPath(window.location.pathname)
-      ? "legal"
-      : "home"
+  const isMobile = useIsMobile();
+  const [files, setFiles] = useState<WorkspaceFile[]>(() => loadWorkspaceFiles());
+  const initialRoute = useMemo(() => {
+    if (typeof window === "undefined") {
+      return {
+        app: "home" as MoonAppId,
+        fileId: null as string | null,
+        legalPage: "privacy" as LegalPageId,
+        libraryFilter: { type: "all" } as LibraryFilter,
+      };
+    }
+    return parseRouteFromLocation(window.location.pathname, window.location.search, files);
+    // Only parse initial location once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [legalPage, setLegalPage] = useState<LegalPageId>(() => initialRoute.legalPage);
+  const [activeApp, setActiveApp] = useState<MoonAppId>(() => initialRoute.app);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>(
+    () => initialRoute.libraryFilter
   );
   const [settings, setSettings] = useState<WorkspaceSettings>(() => loadWorkspaceSettings());
-  const [files, setFiles] = useState<WorkspaceFile[]>(() => loadWorkspaceFiles());
   const [folders, setFolders] = useState<WorkspaceFolderState>(() => loadWorkspaceFolders());
   const [activeFileIdByKind, setActiveFileIdByKind] = useState<
     Record<WorkspaceFileKind, string | null>
   >(() => {
-    const initial = loadWorkspaceFiles();
-    return {
-      pdf: initial.find((f) => f.kind === "pdf")?.id ?? null,
-      doc: initial.find((f) => f.kind === "doc")?.id ?? null,
-      slide: initial.find((f) => f.kind === "slide")?.id ?? null,
-      sheet: initial.find((f) => f.kind === "sheet")?.id ?? null,
-      latex: initial.find((f) => f.kind === "latex")?.id ?? null,
+    const base: Record<WorkspaceFileKind, string | null> = {
+      pdf: files.find((f) => f.kind === "pdf")?.id ?? null,
+      doc: files.find((f) => f.kind === "doc")?.id ?? null,
+      slide: files.find((f) => f.kind === "slide")?.id ?? null,
+      sheet: files.find((f) => f.kind === "sheet")?.id ?? null,
+      latex: files.find((f) => f.kind === "latex")?.id ?? null,
     };
+    if (isFileKindApp(initialRoute.app) && initialRoute.fileId) {
+      base[initialRoute.app] = initialRoute.fileId;
+    }
+    return base;
   });
 
   // Workspace utilities state
@@ -193,47 +333,200 @@ export function App() {
     }
   }, [timerDurationsSeconds, timerMode]);
 
-  // Sync browser Back/Forward with direct legal page URLs (/privacy, /terms, /legal, /licenses)
-  useEffect(() => {
-    const onPopState = () => {
-      const matched = parseLegalPageFromPath(window.location.pathname);
-      if (matched) {
-        setLegalPage(matched);
-        setActiveApp("legal");
-      } else {
-        setActiveApp((cur) => (cur === "legal" ? "home" : cur));
+  // Persist workspace changes cleanly without blocking rapid ink strokes on main thread
+  const latestFilesRef = React.useRef(files);
+  latestFilesRef.current = files;
+  const activeAppRef = React.useRef(activeApp);
+  activeAppRef.current = activeApp;
+  const legalPageRef = React.useRef(legalPage);
+  legalPageRef.current = legalPage;
+  const libraryFilterRef = React.useRef(libraryFilter);
+  libraryFilterRef.current = libraryFilter;
+  const activeFileIdByKindRef = React.useRef(activeFileIdByKind);
+  activeFileIdByKindRef.current = activeFileIdByKind;
+  const currentHistoryIdxRef = React.useRef(0);
+
+  const flushWorkspaceNow = useCallback(() => {
+    window.dispatchEvent(new Event("moon-flush-editors"));
+    saveWorkspaceFiles(latestFilesRef.current);
+  }, []);
+
+  const navigateTo = useCallback(
+    (
+      nextApp: MoonAppId,
+      opts?: {
+        fileId?: string | null;
+        legalPage?: LegalPageId;
+        libraryFilter?: LibraryFilter;
+        replace?: boolean;
       }
+    ) => {
+      const resolvedLegal =
+        nextApp === "legal" ? (opts?.legalPage ?? legalPageRef.current) : undefined;
+      const resolvedLibFilter =
+        nextApp === "home" ? (opts?.libraryFilter ?? libraryFilterRef.current) : undefined;
+      let resolvedFileId: string | null = null;
+      if (isFileKindApp(nextApp)) {
+        resolvedFileId =
+          opts?.fileId !== undefined
+            ? opts.fileId
+            : activeFileIdByKindRef.current[nextApp] ??
+              latestFilesRef.current.find((f) => f.kind === nextApp)?.id ??
+              null;
+        if (resolvedFileId) {
+          setActiveFileIdByKind((prev) =>
+            prev[nextApp] === resolvedFileId ? prev : { ...prev, [nextApp]: resolvedFileId }
+          );
+        }
+      }
+
+      if (resolvedLegal) {
+        setLegalPage(resolvedLegal);
+      }
+      if (resolvedLibFilter) {
+        setLibraryFilter(resolvedLibFilter);
+      }
+      setActiveApp(nextApp);
+
+      if (typeof window === "undefined") return;
+      const targetUrl = buildRouteUrl(nextApp, {
+        fileId: resolvedFileId,
+        legalPage: resolvedLegal,
+        libraryFilter: resolvedLibFilter,
+      });
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (opts?.replace || currentUrl === targetUrl) {
+        const nextState: MoonHistoryState = {
+          __moonNav: true,
+          __moonIdx: currentHistoryIdxRef.current,
+          app: nextApp,
+          fileId: resolvedFileId,
+          legalPage: resolvedLegal,
+          libraryFilter: resolvedLibFilter,
+        };
+        window.history.replaceState(nextState, "", targetUrl);
+      } else {
+        currentHistoryIdxRef.current += 1;
+        const nextState: MoonHistoryState = {
+          __moonNav: true,
+          __moonIdx: currentHistoryIdxRef.current,
+          app: nextApp,
+          fileId: resolvedFileId,
+          legalPage: resolvedLegal,
+          libraryFilter: resolvedLibFilter,
+        };
+        window.history.pushState(nextState, "", targetUrl);
+      }
+    },
+    []
+  );
+
+  const goBackOr = useCallback(
+    (fallbackApp: MoonAppId) => {
+      if (typeof window !== "undefined" && currentHistoryIdxRef.current > 0) {
+        window.history.back();
+      } else {
+        navigateTo(fallbackApp);
+      }
+    },
+    [navigateTo]
+  );
+
+  // Stamp initial browser history state so Back/Forward can return to the exact initial screen
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const initFileId = isFileKindApp(initialRoute.app) ? initialRoute.fileId : null;
+    const initUrl = buildRouteUrl(initialRoute.app, {
+      fileId: initFileId,
+      legalPage: initialRoute.app === "legal" ? initialRoute.legalPage : undefined,
+      libraryFilter: initialRoute.app === "home" ? initialRoute.libraryFilter : undefined,
+    });
+    const initState: MoonHistoryState = {
+      __moonNav: true,
+      __moonIdx: 0,
+      app: initialRoute.app,
+      fileId: initFileId,
+      legalPage: initialRoute.app === "legal" ? initialRoute.legalPage : undefined,
+      libraryFilter: initialRoute.app === "home" ? initialRoute.libraryFilter : undefined,
+    };
+    currentHistoryIdxRef.current = 0;
+    window.history.replaceState(initState, "", initUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync browser Back/Forward across every view, open file, library folder, and legal page
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const state = e.state as Partial<MoonHistoryState> | null;
+      const parsed =
+        state && state.__moonNav && state.app
+          ? {
+              app: state.app,
+              fileId: state.fileId ?? null,
+              legalPage: state.legalPage || "privacy",
+              libraryFilter: state.libraryFilter || ({ type: "all" } as LibraryFilter),
+            }
+          : parseRouteFromLocation(
+              window.location.pathname,
+              window.location.search,
+              latestFilesRef.current
+            );
+
+      currentHistoryIdxRef.current =
+        typeof state?.__moonIdx === "number" ? state.__moonIdx : 0;
+
+      if (parsed.app === "legal") {
+        setLegalPage(parsed.legalPage);
+        setActiveApp("legal");
+        return;
+      }
+
+      if (parsed.app === "home") {
+        setLibraryFilter(parsed.libraryFilter);
+        setActiveApp("home");
+        return;
+      }
+
+      if (isFileKindApp(parsed.app)) {
+        const kind = parsed.app;
+        const exact = parsed.fileId
+          ? latestFilesRef.current.find((f) => f.id === parsed.fileId && f.kind === kind)
+          : null;
+        const fallback = exact || latestFilesRef.current.find((f) => f.kind === kind) || null;
+        if (fallback) {
+          setActiveFileIdByKind((prev) =>
+            prev[kind] === fallback.id ? prev : { ...prev, [kind]: fallback.id }
+          );
+          setActiveApp(kind);
+        } else {
+          setActiveApp(kind === "pdf" ? "home" : "suite");
+        }
+        return;
+      }
+
+      setActiveApp(parsed.app);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Keep clean root URL whenever navigating away from a legal route
-  useEffect(() => {
-    if (activeApp !== "legal" && parseLegalPageFromPath(window.location.pathname)) {
-      window.history.pushState(null, "", "/");
-    }
-  }, [activeApp]);
-
-  const openLegalPage = useCallback((page: LegalPageId) => {
-    setLegalPage(page);
-    setActiveApp("legal");
-    const targetPath = LEGAL_PATHS[page];
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState(null, "", targetPath);
-    }
-  }, []);
+  const openLegalPage = useCallback(
+    (page: LegalPageId) => {
+      navigateTo("legal", { legalPage: page });
+    },
+    [navigateTo]
+  );
 
   const closeLegalPage = useCallback(() => {
-    setActiveApp("home");
-    if (window.location.pathname !== "/") {
-      window.history.pushState(null, "", "/");
-    }
-  }, []);
+    goBackOr("home");
+  }, [goBackOr]);
 
-  // Persist workspace changes cleanly without blocking rapid ink strokes on main thread
-  const latestFilesRef = React.useRef(files);
-  latestFilesRef.current = files;
+  const handleChangeLibraryFilter = useCallback(
+    (nextFilter: LibraryFilter) => {
+      navigateTo("home", { libraryFilter: nextFilter });
+    },
+    [navigateTo]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -243,24 +536,20 @@ export function App() {
   }, [files]);
 
   useEffect(() => {
-    const flushNow = () => {
-      window.dispatchEvent(new Event("moon-flush-editors"));
-      saveWorkspaceFiles(latestFilesRef.current);
-    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        flushNow();
+        flushWorkspaceNow();
       }
     };
-    window.addEventListener("beforeunload", flushNow);
-    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushWorkspaceNow);
+    window.addEventListener("pagehide", flushWorkspaceNow);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.removeEventListener("beforeunload", flushNow);
-      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushWorkspaceNow);
+      window.removeEventListener("pagehide", flushWorkspaceNow);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [flushWorkspaceNow]);
 
   useEffect(() => {
     saveWorkspaceFolders(folders);
@@ -296,7 +585,7 @@ export function App() {
         setScratchpadOpen((o) => !o);
       } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
-        setActiveApp("settings");
+        navigateTo("settings");
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         const target = e.target as HTMLElement | null;
         const isEditable =
@@ -312,7 +601,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [navigateTo]);
 
   const getActiveFile = useCallback(
     (kind: WorkspaceFileKind): WorkspaceFile | null => {
@@ -524,10 +813,9 @@ export function App() {
       }
 
       setFiles((prev) => [newFile, ...prev]);
-      setActiveFileIdByKind((prev) => ({ ...prev, [kind]: newFile.id }));
-      setActiveApp(kind);
+      navigateTo(kind, { fileId: newFile.id });
     },
-    [settings]
+    [settings, navigateTo]
   );
 
   const handleCreatePaperTemplateNote = useCallback(
@@ -568,11 +856,10 @@ export function App() {
         } satisfies MoonPdfData,
       };
       setFiles((prev) => [newFile, ...prev]);
-      setActiveFileIdByKind((prev) => ({ ...prev, pdf: newFile.id }));
-      setActiveApp("pdf");
+      navigateTo("pdf", { fileId: newFile.id });
       void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes }).catch(() => {});
     },
-    [settings.pdfDefaultWatermark]
+    [settings.pdfDefaultWatermark, navigateTo]
   );
 
   const handleImportDocFile = useCallback(
@@ -598,8 +885,7 @@ export function App() {
           } satisfies MoonDocData,
         };
         setFiles((prev) => [newDoc, ...prev]);
-        setActiveFileIdByKind((prev) => ({ ...prev, doc: newDoc.id }));
-        setActiveApp("doc");
+        navigateTo("doc", { fileId: newDoc.id });
         return {
           ok: true,
           message: `Imported ${res.title} (${res.formatLabel} · ${res.wordCount} words)`,
@@ -611,7 +897,7 @@ export function App() {
         };
       }
     },
-    [settings]
+    [settings, navigateTo]
   );
 
   const handleImportSlideFile = useCallback(
@@ -629,8 +915,7 @@ export function App() {
           data: res.data,
         };
         setFiles((prev) => [newDeck, ...prev]);
-        setActiveFileIdByKind((prev) => ({ ...prev, slide: newDeck.id }));
-        setActiveApp("slide");
+        navigateTo("slide", { fileId: newDeck.id });
         return {
           ok: true,
           message: `Imported ${res.title} (${res.formatLabel} · ${res.slideCount} slide${
@@ -645,7 +930,7 @@ export function App() {
         };
       }
     },
-    []
+    [navigateTo]
   );
 
   const handleImportSheetFile = useCallback(
@@ -663,8 +948,7 @@ export function App() {
           data: res.data,
         };
         setFiles((prev) => [newSheet, ...prev]);
-        setActiveFileIdByKind((prev) => ({ ...prev, sheet: newSheet.id }));
-        setActiveApp("sheet");
+        navigateTo("sheet", { fileId: newSheet.id });
         return {
           ok: true,
           message: `Imported ${res.title} (${res.formatLabel} · ${res.tabCount} sheet${
@@ -679,7 +963,7 @@ export function App() {
         };
       }
     },
-    []
+    [navigateTo]
   );
 
   const handleImportLatexFile = useCallback(
@@ -712,8 +996,7 @@ export function App() {
             } satisfies MoonLatexData,
           };
           setFiles((prev) => [newLatex, ...prev]);
-          setActiveFileIdByKind((prev) => ({ ...prev, latex: newLatex.id }));
-          setActiveApp("latex");
+          navigateTo("latex", { fileId: newLatex.id });
           return {
             ok: true,
             message: `Imported ${imported.mainName} (${imported.files.length} attached file${
@@ -740,8 +1023,7 @@ export function App() {
           } satisfies MoonLatexData,
         };
         setFiles((prev) => [newLatex, ...prev]);
-        setActiveFileIdByKind((prev) => ({ ...prev, latex: newLatex.id }));
-        setActiveApp("latex");
+        navigateTo("latex", { fileId: newLatex.id });
         return { ok: true, message: `Imported ${cleanName}` };
       } catch (err) {
         return {
@@ -750,7 +1032,7 @@ export function App() {
         };
       }
     },
-    []
+    [navigateTo]
   );
 
   const handleImportPdfFile = useCallback(
@@ -783,8 +1065,7 @@ export function App() {
           } satisfies MoonPdfData,
         };
         setFiles((prev) => [newPdf, ...prev]);
-        setActiveFileIdByKind((prev) => ({ ...prev, pdf: newPdf.id }));
-        setActiveApp("pdf");
+        navigateTo("pdf", { fileId: newPdf.id });
 
         // Pre-render Page 1 dashboard thumbnail & true page count in background
         void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: bytes })
@@ -805,39 +1086,43 @@ export function App() {
         return { ok: false, message: "Could not read this PDF file." };
       }
     },
-    []
+    [navigateTo]
   );
 
-  const handleOpenFile = useCallback((file: WorkspaceFile) => {
-    setActiveFileIdByKind((prev) => ({ ...prev, [file.kind]: file.id }));
-    setActiveApp(file.kind);
-  }, []);
+  const handleOpenFile = useCallback(
+    (file: WorkspaceFile) => {
+      navigateTo(file.kind, { fileId: file.id });
+    },
+    [navigateTo]
+  );
 
-  const handleOpenInMoonPdf = useCallback(async (pdfBytes: Uint8Array, suggestedName: string) => {
-    const now = Date.now();
-    const fileId = uid("file");
-    await savePdfBinary(fileId, pdfBytes);
-    const newPdf: WorkspaceFile = {
-      id: fileId,
-      name: suggestedName,
-      kind: "pdf",
-      createdAt: now,
-      updatedAt: now,
-      subjectId: null,
-      summary: "Exported from Docs · Slides · Sheets",
-      data: {
-        pdfBase64: pdfBytes.byteLength < 400_000 ? uint8ToBase64(pdfBytes) : "",
-        blobKey: fileId,
-        byteLength: pdfBytes.byteLength,
-        annotations: [],
-        watermark: "",
-      } satisfies MoonPdfData,
-    };
-    setFiles((prev) => [newPdf, ...prev]);
-    setActiveFileIdByKind((prev) => ({ ...prev, pdf: newPdf.id }));
-    setActiveApp("pdf");
-    void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: pdfBytes }).catch(() => {});
-  }, []);
+  const handleOpenInMoonPdf = useCallback(
+    async (pdfBytes: Uint8Array, suggestedName: string) => {
+      const now = Date.now();
+      const fileId = uid("file");
+      await savePdfBinary(fileId, pdfBytes);
+      const newPdf: WorkspaceFile = {
+        id: fileId,
+        name: suggestedName,
+        kind: "pdf",
+        createdAt: now,
+        updatedAt: now,
+        subjectId: null,
+        summary: "Exported from Docs · Slides · Sheets",
+        data: {
+          pdfBase64: pdfBytes.byteLength < 400_000 ? uint8ToBase64(pdfBytes) : "",
+          blobKey: fileId,
+          byteLength: pdfBytes.byteLength,
+          annotations: [],
+          watermark: "",
+        } satisfies MoonPdfData,
+      };
+      setFiles((prev) => [newPdf, ...prev]);
+      navigateTo("pdf", { fileId: newPdf.id });
+      void ensurePdfCoverThumb({ blobKey: fileId, knownBytes: pdfBytes }).catch(() => {});
+    },
+    [navigateTo]
+  );
 
   const handleDeleteFile = useCallback((id: string) => {
     const target = latestFilesRef.current.find((f) => f.id === id);
@@ -1225,7 +1510,19 @@ export function App() {
         void handleCreateFromTemplate("pdf");
         return;
       }
-      setActiveApp(app);
+      const fileId =
+        app === "doc"
+          ? activeDocFile?.id
+          : app === "slide"
+          ? activeSlideFile?.id
+          : app === "sheet"
+          ? activeSheetFile?.id
+          : app === "latex"
+          ? activeLatexFile?.id
+          : app === "pdf"
+          ? activePdfFile?.id
+          : undefined;
+      navigateTo(app, { fileId });
     },
     [
       activeDocFile,
@@ -1234,6 +1531,7 @@ export function App() {
       activeLatexFile,
       activePdfFile,
       handleCreateFromTemplate,
+      navigateTo,
     ]
   );
 
@@ -1243,6 +1541,16 @@ export function App() {
     activeApp === "slide" ||
     activeApp === "sheet" ||
     activeApp === "latex";
+
+  const isEditorView =
+    activeApp === "pdf" ||
+    activeApp === "doc" ||
+    activeApp === "slide" ||
+    activeApp === "sheet" ||
+    activeApp === "latex";
+
+  const showMobileBottomNav =
+    isMobile && (activeApp === "home" || activeApp === "suite" || activeApp === "settings");
 
   const timerLabel = `${String(Math.floor(timerSeconds / 60)).padStart(2, "0")}:${String(
     timerSeconds % 60
@@ -1254,6 +1562,25 @@ export function App() {
     [settings.language]
   );
 
+  const mobileHeaderTitle =
+    activeApp === "home"
+      ? "Moon"
+      : activeApp === "suite"
+      ? t("nav.suiteShort")
+      : activeApp === "pdf"
+      ? t("nav.moonpdf")
+      : activeApp === "doc"
+      ? "MoonDoc"
+      : activeApp === "slide"
+      ? "MoonSlide"
+      : activeApp === "sheet"
+      ? "MoonSheet"
+      : activeApp === "latex"
+      ? "MoonLaTeX"
+      : activeApp === "settings"
+      ? t("nav.settings")
+      : t("legal.legal");
+
   return (
     <I18nProvider
       lang={settings.language}
@@ -1261,6 +1588,68 @@ export function App() {
     >
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#F4F6FA] text-[#0F172A]">
       {/* Unified Moon Studio Top Navigation Bar */}
+      {isMobile ? (
+        <header className="no-print z-40 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E6DEDE] bg-white px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            {isEditorView || activeApp === "legal" ? (
+              <button
+                type="button"
+                onClick={() =>
+                  goBackOr(activeApp === "pdf" || activeApp === "legal" ? "home" : "suite")
+                }
+                aria-label={t("common.back")}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E6DEDE] bg-[#FAF8F8] text-[#1C1917] active:bg-[#F2ECEC]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigateTo("home", { libraryFilter: { type: "all" } })}
+                className="flex shrink-0 items-center"
+              >
+                <MoonLogo size={26} />
+              </button>
+            )}
+            <span className="truncate font-display text-sm font-extrabold tracking-tight text-[#1C1917]">
+              {mobileHeaderTitle}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              aria-label={t("nav.search")}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#E2E6EE] bg-[#F8FAFC] text-[#475569] active:bg-[#EEF2F7]"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScratchpadOpen(true)}
+              aria-label={t("nav.scratchpad")}
+              className={`flex h-8 items-center justify-center gap-1 rounded-full border px-2 text-[11px] font-semibold ${
+                timerRunning
+                  ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                  : "border-[#E2E6EE] bg-white text-[#475569]"
+              }`}
+            >
+              {timerRunning ? (
+                <>
+                  <Timer className="h-3.5 w-3.5" />
+                  <span className="font-mono-code">{timerLabel}</span>
+                </>
+              ) : (
+                <StickyNote className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <LanguageSwitcher />
+          </div>
+        </header>
+      ) : (
       <header
         className={`no-print z-40 flex shrink-0 items-center justify-between gap-3 border-b border-[#E6DEDE] bg-white px-4 ${
           settings.compactHeader || activeApp === "pdf" ? "h-11" : "h-13"
@@ -1270,7 +1659,7 @@ export function App() {
         <div className="flex items-center gap-3.5">
           <button
             type="button"
-            onClick={() => setActiveApp("home")}
+            onClick={() => navigateTo("home", { libraryFilter: { type: "all" } })}
             className="flex items-center gap-2 text-left transition hover:opacity-85"
           >
             <MoonLogo size={settings.compactHeader || activeApp === "pdf" ? 24 : 28} />
@@ -1283,7 +1672,7 @@ export function App() {
           <nav className="flex items-center gap-0.5 rounded-full bg-[#F5F0F0] p-1">
             <button
               type="button"
-              onClick={() => setActiveApp("home")}
+              onClick={() => navigateTo("home")}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
                 activeApp === "home"
                   ? "bg-white text-[#B81D24] shadow-2xs"
@@ -1309,7 +1698,7 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setActiveApp("suite")}
+              onClick={() => navigateTo("suite")}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
                 isInSuiteApp
                   ? "bg-white text-[#1C1917] shadow-2xs"
@@ -1431,7 +1820,9 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveApp((cur) => (cur === "settings" ? "home" : "settings"))}
+            onClick={() =>
+              activeApp === "settings" ? goBackOr("home") : navigateTo("settings")
+            }
             title={t("nav.settingsTitle")}
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
               activeApp === "settings"
@@ -1444,6 +1835,7 @@ export function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content Area */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1453,6 +1845,8 @@ export function App() {
               files={files}
               dividers={folders.dividers}
               subjects={folders.subjects}
+              filter={libraryFilter}
+              onChangeFilter={handleChangeLibraryFilter}
               onOpenFile={handleOpenFile}
               onCreateNote={(subjectId, templateId) =>
                 void handleCreateFromTemplate("pdf", templateId, subjectId)
@@ -1469,11 +1863,11 @@ export function App() {
                     })
                     .catch(() => {});
                 } else {
-                  setActiveApp("pdf");
+                  navigateTo("pdf", { fileId: activePdfFile.id });
                   setPdfTriggerAction("merge");
                 }
               }}
-              onOpenSuiteHub={() => setActiveApp("suite")}
+              onOpenSuiteHub={() => navigateTo("suite")}
               onOpenLegal={openLegalPage}
               onDeleteFile={handleDeleteFile}
               onDuplicateFile={handleDuplicateFile}
@@ -1492,7 +1886,7 @@ export function App() {
           {activeApp === "suite" && (
             <SuiteHubView
               files={files}
-              onBackToLibrary={() => setActiveApp("home")}
+              onBackToLibrary={() => navigateTo("home")}
               onOpenFile={handleOpenFile}
               onCreateFromTemplate={(kind, templateId) =>
                 void handleCreateFromTemplate(kind, templateId)
@@ -1512,7 +1906,7 @@ export function App() {
             <WorkspaceErrorBoundary
               key={activePdfFile?.id || "default-pdf"}
               label="MoonPDF"
-              onReset={() => setActiveApp("home")}
+              onReset={() => navigateTo("home")}
             >
               <Suspense
                 fallback={
@@ -1532,7 +1926,7 @@ export function App() {
                   onChangeSubject={(nextSubId) => {
                     if (activePdfFile) handleMoveFileToSubject(activePdfFile.id, nextSubId);
                   }}
-                  onBackToLibrary={() => setActiveApp("home")}
+                  onBackToLibrary={() => navigateTo("home")}
                   onOpenLocalPdfAsNew={(file) =>
                     handleImportPdfFile(file, activePdfFile?.subjectId ?? null)
                   }
@@ -1568,7 +1962,7 @@ export function App() {
             <WorkspaceErrorBoundary
               key={activeDocFile.id}
               label="MoonDoc"
-              onReset={() => setActiveApp("suite")}
+              onReset={() => navigateTo("suite")}
             >
               <MoonDocEditor
                 key={activeDocFile.id}
@@ -1589,7 +1983,7 @@ export function App() {
             <WorkspaceErrorBoundary
               key={activeSlideFile.id}
               label="MoonSlide"
-              onReset={() => setActiveApp("suite")}
+              onReset={() => navigateTo("suite")}
             >
               <MoonSlideEditor
                 key={activeSlideFile.id}
@@ -1609,7 +2003,7 @@ export function App() {
             <WorkspaceErrorBoundary
               key={activeSheetFile.id}
               label="MoonSheet"
-              onReset={() => setActiveApp("suite")}
+              onReset={() => navigateTo("suite")}
             >
               <MoonSheetEditor
                 key={activeSheetFile.id}
@@ -1629,7 +2023,7 @@ export function App() {
             <WorkspaceErrorBoundary
               key={activeLatexFile.id}
               label="MoonLaTeX"
-              onReset={() => setActiveApp("suite")}
+              onReset={() => navigateTo("suite")}
             >
               <MoonLatexEditor
                 key={activeLatexFile.id}
@@ -1639,6 +2033,7 @@ export function App() {
                 onChange={(latexData, summary) =>
                   updateFileById(activeLatexFile.id, { data: latexData, summary })
                 }
+                onSaveNow={flushWorkspaceNow}
                 onOpenInMoonPdf={handleOpenInMoonPdf}
                 onOpenManual={() => openManualFor("latex")}
               />
@@ -1679,6 +2074,68 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Bottom Tab Bar on compact viewports */}
+      {showMobileBottomNav && (
+        <nav
+          aria-label="Primary navigation"
+          className="no-print safe-bottom z-40 grid shrink-0 grid-cols-4 border-t border-[#E2E6EE] bg-white/95 backdrop-blur-md"
+        >
+          {(
+            [
+              {
+                id: "home" as const,
+                label: t("nav.library"),
+                icon: FolderKanban,
+                active: activeApp === "home",
+                onClick: () => navigateTo("home"),
+              },
+              {
+                id: "pdf" as const,
+                label: t("nav.moonpdf"),
+                icon: FileCheck2,
+                active: (activeApp as MoonAppId) === "pdf",
+                onClick: () => ensureAndNavigate("pdf"),
+              },
+              {
+                id: "suite" as const,
+                label: t("nav.suiteShort"),
+                icon: LayoutGrid,
+                active: isInSuiteApp,
+                onClick: () => navigateTo("suite"),
+              },
+              {
+                id: "settings" as const,
+                label: t("nav.settings"),
+                icon: Settings,
+                active: activeApp === "settings",
+                onClick: () => navigateTo("settings"),
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[10.5px] font-semibold transition ${
+                  item.active ? "text-[#B81D24]" : "text-[#64748B]"
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
+                    item.active ? "bg-[#FDF2F2]" : ""
+                  }`}
+                >
+                  <Icon className="h-4.5 w-4.5" />
+                </span>
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Modals & Drawers */}
       <CommandPalette

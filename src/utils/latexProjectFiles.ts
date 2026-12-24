@@ -7,6 +7,8 @@ import {
   LATEX_INLINE_DATAURL_MAX_CHARS,
   loadLatexAssetBytes,
   measureImageDataUrl,
+  normalizeImageMimeType,
+  rasterizeImageBytesToPng,
   renderPdfFirstPagePreview,
   saveLatexAsset,
   svgTextToSafeDataUrl,
@@ -62,7 +64,7 @@ export function getFileExtension(path: string): string {
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }
 
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "avif", "ico"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "jfif", "webp", "gif", "svg", "bmp", "avif", "ico"]);
 const TEX_EXTS = new Set(["tex", "latex", "ltx"]);
 const BIB_EXTS = new Set(["bib", "bbl"]);
 const STYLE_EXTS = new Set(["sty", "cls", "def", "cfg", "clo", "bst"]);
@@ -118,6 +120,7 @@ export function inferMimeTypeFromPath(path: string): string {
     png: "image/png",
     jpg: "image/jpeg",
     jpeg: "image/jpeg",
+    jfif: "image/jpeg",
     webp: "image/webp",
     gif: "image/gif",
     svg: "image/svg+xml",
@@ -873,6 +876,15 @@ export async function createProjectFileFromBrowserFile(
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const effectiveMime =
+    kind === "image"
+      ? normalizeImageMimeType(
+          file.type && file.type !== "application/octet-stream"
+            ? file.type
+            : inferMimeTypeFromPath(path),
+          bytes
+        )
+      : mimeType;
   const blobKey = makeLatexAssetId("lxblob");
   let previewDataUrl: string | undefined;
   let width: number | undefined;
@@ -881,15 +893,22 @@ export async function createProjectFileFromBrowserFile(
 
   if (kind === "image") {
     const fullUrl =
-      mimeType.toLowerCase() === "image/svg+xml"
+      effectiveMime.toLowerCase() === "image/svg+xml"
         ? svgTextToSafeDataUrl(new TextDecoder().decode(bytes))
-        : bytesToDataUrl(bytes, mimeType);
+        : bytesToDataUrl(bytes, effectiveMime);
     if (isSafeDisplayImageDataUrl(fullUrl)) {
       previewDataUrl = fullUrl;
       const dims = await measureImageDataUrl(fullUrl);
       if (dims) {
         width = dims.width;
         height = dims.height;
+      }
+    } else {
+      const raster = await rasterizeImageBytesToPng(bytes, effectiveMime);
+      if (raster && isSafeDisplayImageDataUrl(raster.dataUrl)) {
+        previewDataUrl = raster.dataUrl;
+        width = raster.width;
+        height = raster.height;
       }
     }
   } else if (kind === "pdf") {
@@ -902,7 +921,7 @@ export async function createProjectFileFromBrowserFile(
     }
   }
 
-  await saveLatexAsset(blobKey, bytes, mimeType, {
+  await saveLatexAsset(blobKey, bytes, effectiveMime, {
     previewDataUrl,
     width,
     height,
@@ -918,7 +937,7 @@ export async function createProjectFileFromBrowserFile(
     id,
     path,
     kind,
-    mimeType,
+    mimeType: effectiveMime,
     size: bytes.byteLength,
     updatedAt: now,
     blobKey,

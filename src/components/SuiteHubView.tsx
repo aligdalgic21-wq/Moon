@@ -25,6 +25,7 @@ import { MOON_SHEET_IMPORT_ACCEPT } from "../utils/sheetImport";
 import { MOON_LATEX_IMPORT_ACCEPT } from "./MoonLatexEditor";
 import { TemplatePreview } from "./TemplatePreview";
 import { useI18n } from "../i18n";
+import { useIsMobile } from "../hooks/useMobileLayout";
 
 const MOON_SUITE_IMPORT_ACCEPT = [
   MOON_DOC_IMPORT_ACCEPT,
@@ -65,6 +66,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
   onTogglePin,
 }) => {
   const { t, formatRelativeTime } = useI18n();
+  const isMobile = useIsMobile();
   const [search, setSearch] = useState("");
   const [fileFilter, setFileFilter] = useState<"all" | SuiteKind>("all");
   const [templateFilter, setTemplateFilter] = useState<"all" | SuiteKind>("all");
@@ -294,19 +296,21 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
 
       {/* Digital Workspace Header */}
       <div className="border-b border-[#E2E6EE] bg-white">
-        <div className="mx-auto max-w-6xl px-6 py-7">
-          <button
-            type="button"
-            onClick={onBackToLibrary}
-            className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-xs font-semibold text-[#475569] transition hover:border-[#2563EB] hover:text-[#1D4ED8]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {t("suite.backToLibrary")}
-          </button>
+        <div className={`mx-auto max-w-6xl ${isMobile ? "px-4 py-4" : "px-6 py-7"}`}>
+          {!isMobile && (
+            <button
+              type="button"
+              onClick={onBackToLibrary}
+              className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-xs font-semibold text-[#475569] transition hover:border-[#2563EB] hover:text-[#1D4ED8]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {t("suite.backToLibrary")}
+            </button>
+          )}
 
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end sm:gap-4">
             <div>
-              <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#0F172A] sm:text-3xl">
+              <h1 className="font-display text-xl font-extrabold tracking-tight text-[#0F172A] sm:text-3xl">
                 {t("suite.title")}
               </h1>
               <p className="mt-1 text-xs text-[#64748B] sm:text-sm">
@@ -323,7 +327,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
                   disabled={importBusy}
                   onClick={() => autoImportInputRef.current?.click()}
                   title="Import documents (.docx, .odt, .pdf, .md), presentations (.pptx, .odp), spreadsheets (.xlsx, .csv), or LaTeX (.tex)"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#BDD4EE] bg-[#EFF5FC] px-3.5 py-2 text-xs font-semibold text-[#12345B] shadow-2xs transition hover:border-[#1D4E89] hover:bg-[#E1EEFB] disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#BDD4EE] bg-[#EFF5FC] px-3 py-1.5 text-xs font-semibold text-[#12345B] shadow-2xs transition hover:border-[#1D4E89] hover:bg-[#E1EEFB] disabled:opacity-50 sm:px-3.5 sm:py-2"
                 >
                   <Upload className="h-3.5 w-3.5 text-[#1D4E89]" />
                   {importBusy ? t("suite.importing") : t("suite.importFile")}
@@ -333,7 +337,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenManual("doc")}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCE1EA] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] shadow-2xs transition hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCE1EA] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] shadow-2xs transition hover:border-[#2563EB] hover:text-[#1D4ED8] sm:px-3.5 sm:py-2"
                 >
                   <BookOpen className="h-3.5 w-3.5 text-[#2563EB]" />
                   {t("suite.usersManual")}
@@ -355,35 +359,39 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
           )}
 
           {/* 4 Workspace Editor Launch Cards */}
-          <div className="mt-6 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-2.5 sm:mt-6 sm:gap-3.5 lg:grid-cols-4">
             {launchCards.map((card) => {
               const Icon = card.icon;
               return (
                 <div
                   key={card.kind}
                   onClick={() => onCreateFromTemplate(card.kind)}
-                  className={`group flex cursor-pointer flex-col justify-between rounded-2xl border border-[#E2E6EE] bg-[#FAFBFD] p-4 text-left transition hover:-translate-y-0.5 hover:bg-white hover:shadow-md ${card.hoverBorder}`}
+                  className={`group flex cursor-pointer flex-col justify-between rounded-2xl border border-[#E2E6EE] bg-[#FAFBFD] p-3 text-left transition hover:-translate-y-0.5 hover:bg-white hover:shadow-md sm:p-4 ${card.hoverBorder}`}
                 >
                   <div>
                     <div className="flex items-center justify-between">
                       <span
-                        className={`flex h-9 w-9 items-center justify-center rounded-xl text-white ${card.accentBg}`}
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl text-white sm:h-9 sm:w-9 ${card.accentBg}`}
                       >
-                        <Icon className="h-4.5 w-4.5" />
+                        <Icon className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
                       </span>
                       <Plus className="h-4 w-4 text-[#94A3B8] transition group-hover:text-[#0F172A]" />
                     </div>
-                    <h2 className="mt-3 text-sm font-bold text-[#0F172A]">{card.name}</h2>
-                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{card.desc}</p>
+                    <h2 className="mt-2.5 text-xs font-bold text-[#0F172A] sm:mt-3 sm:text-sm">
+                      {card.name}
+                    </h2>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[#64748B] sm:mt-1 sm:line-clamp-none sm:text-xs">
+                      {card.desc}
+                    </p>
                   </div>
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 sm:mt-4 sm:gap-2">
                     <span
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold ${card.ctaText}`}
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold sm:text-xs ${card.ctaText}`}
                     >
-                      {card.cta}
-                      <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+                      {isMobile ? t("common.open") : card.cta}
+                      <ArrowRight className="h-3 w-3 transition group-hover:translate-x-0.5 sm:h-3.5 sm:w-3.5" />
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       {card.importEnabled && (
                         <button
                           type="button"
@@ -393,13 +401,13 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
                             card.onTriggerImport();
                           }}
                           title={card.importTitle}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition disabled:opacity-50 ${card.importClass}`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold transition disabled:opacity-50 sm:px-2.5 sm:text-[11px] ${card.importClass}`}
                         >
-                          <Upload className="h-3 w-3" />
+                          <Upload className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                           {importBusyKind === card.kind ? t("suite.importing") : t("common.import")}
                         </button>
                       )}
-                      {onOpenManual && (
+                      {onOpenManual && !isMobile && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -422,7 +430,7 @@ export const SuiteHubView: React.FC<SuiteHubViewProps> = ({
       </div>
 
       {/* Main Container: Saved Workspace Files + Templates Gallery */}
-      <div className="mx-auto max-w-6xl space-y-10 px-6 py-8">
+      <div className={`mx-auto max-w-6xl space-y-8 ${isMobile ? "px-4 py-5" : "space-y-10 px-6 py-8"}`}>
         {/* Saved Workspace Files */}
         <section>
           <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
